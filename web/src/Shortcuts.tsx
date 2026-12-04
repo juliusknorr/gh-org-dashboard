@@ -10,6 +10,8 @@ const SHORTCUTS: { keys: string[]; label: string; context: Context; hint?: strin
   { keys: ['c'], label: 'Comment', context: 'item', hint: 'comment' },
   { keys: ['r'], label: 'Review pull request', context: 'item', hint: 'review' },
   { keys: ['l'], label: 'Launch coding agent', context: 'item', hint: 'agent' },
+  { keys: ['f'], label: 'Files changed (pull requests)', context: 'item' },
+  { keys: ['x'], label: 'Toggle full width', context: 'item' },
   { keys: ['a'], label: 'Edit assignees', context: 'item' },
   { keys: ['Shift', 'L'], label: 'Edit labels', context: 'item' },
   { keys: ['Esc'], label: 'Close details', context: 'item', hint: 'close' },

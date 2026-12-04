@@ -180,7 +180,39 @@ export interface ItemDetails {
   pr: PrDetails | null
 }
 
-export type ReviewEvent = 'APPROVE' | 'REQUEST_CHANGES'
+export type ReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT'
+
+export interface ReviewLineComment {
+  path: string
+  line: number
+  side: 'LEFT' | 'RIGHT'
+  body: string
+}
+
+export interface PrFile {
+  path: string
+  previousPath: string | null
+  status: string
+  additions: number
+  deletions: number
+  patch: string | null
+}
+
+export interface ReviewThread {
+  path: string
+  line: number | null
+  side: 'LEFT' | 'RIGHT'
+  resolved: boolean
+  outdated: boolean
+  comments: Comment[]
+}
+
+export interface PrFiles {
+  headOid: string
+  files: PrFile[]
+  threads: ReviewThread[]
+  truncated: boolean
+}
 
 export type ItemAction =
   | { type: 'comment'; body: string }
@@ -190,7 +222,7 @@ export type ItemAction =
   | { type: 'labels'; add: string[]; remove: string[] }
   | { type: 'assignees'; add: string[]; remove: string[] }
   | { type: 'reviewers'; add: string[]; remove: string[] }
-  | { type: 'review'; event: ReviewEvent; expectedHeadOid: string; comment?: string }
+  | { type: 'review'; event: ReviewEvent; expectedHeadOid: string; comment?: string; comments?: ReviewLineComment[] }
   | { type: 'react'; subjectId: string; content: Reaction }
 
 export const REACTIONS = ['THUMBS_UP', 'HOORAY', 'HEART', 'ROCKET', 'EYES'] as const

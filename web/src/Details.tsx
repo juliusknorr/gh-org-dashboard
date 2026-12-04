@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type SyntheticEvent } from 'react'
-import type { AiReview, AiReviewRequest, AiReviewTurn, Item, ItemAction, ItemDetails, MergeMethod, PrDetails, RepoOptions, Review, ReviewEvent } from '../../shared/types.ts'
+import type { AiReview, AiReviewRequest, AiReviewTurn, Item, ItemAction, ItemDetails, MergeMethod, PrDetails, RepoOptions, Review, ReviewEvent, ReviewLineComment } from '../../shared/types.ts'
 import { mergeBlockers, mergeableOnceApproved, reviewState } from '../../shared/merge.ts'
 import {
   AlertIcon,
@@ -10,6 +10,9 @@ import {
   DotFillIcon,
   DuplicateIcon,
   EyeIcon,
+  FileDiffIcon,
+  ScreenFullIcon,
+  ScreenNormalIcon,
   GitBranchIcon,
   GitMergeIcon,
   GitPullRequestClosedIcon,
@@ -30,6 +33,8 @@ import { notifyReviewsChanged } from './AiReviews.tsx'
 import { AiReviewIcon } from './icons.tsx'
 import { CiIcon, ReviewIcon, StateIcon, Time, itemRef, textColor } from './format.tsx'
 import { Picker, type PickerOption } from './Picker.tsx'
+import { HtmlFrame } from './HtmlFrame.tsx'
+import { Files } from './Files.tsx'
 
 const WIDTH_KEY = 'details-width'
 const MIN_WIDTH = 360
@@ -51,48 +56,11 @@ function loadRepoOptions(repo: string): Promise<RepoOptions> {
 
 const users = (logins: string[]): PickerOption[] => logins.map((value) => ({ value }))
 
-const FRAME_CSS = `
-:root { color-scheme: light dark; --fg: #1f2328; --muted: #59636e; --border: #d1d9e0; --bg-alt: #f6f8fa; --accent: #0969da; }
-@media (prefers-color-scheme: dark) { :root { --fg: #e6edf3; --muted: #9198a1; --border: #3d444d; --bg-alt: #151b23; --accent: #4493f8; } }
-html { overflow: hidden; }
-body { margin: 0; display: flow-root; font: 14px/1.5 system-ui, sans-serif; color: var(--fg); background: transparent; overflow-wrap: anywhere; }
-a { color: var(--accent); }
-img, video { max-width: 100%; height: auto; }
-pre { overflow-x: auto; background: var(--bg-alt); padding: 0.5rem; border-radius: 6px; }
-code { font: 12px ui-monospace, monospace; background: var(--bg-alt); padding: 0.1em 0.3em; border-radius: 4px; }
-pre code { padding: 0; background: none; }
-blockquote { margin: 0; padding-left: 0.75rem; border-left: 3px solid var(--border); color: var(--muted); }
-table { border-collapse: collapse; } td, th { border: 1px solid var(--border); padding: 0.2rem 0.4rem; }
-details summary { cursor: pointer; }
-`
-
 async function api(url: string, init?: RequestInit): Promise<ItemDetails> {
   const res = await fetch(url, init)
   const json = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(json.error ?? `${res.status} ${res.statusText}`)
   return json
-}
-
-function HtmlFrame({ html, title }: { html: string; title: string }) {
-  const observer = useRef<ResizeObserver>(null)
-  useEffect(() => () => observer.current?.disconnect(), [])
-  const onLoad = (e: SyntheticEvent<HTMLIFrameElement>) => {
-    const frame = e.currentTarget
-    const body = frame.contentDocument?.body
-    if (!body) return
-    observer.current?.disconnect()
-    observer.current = new ResizeObserver(() => (frame.style.height = `${Math.ceil(body.getBoundingClientRect().height)}px`))
-    observer.current.observe(body)
-  }
-  return (
-    <iframe
-      className="html"
-      title={title}
-      sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      srcDoc={`<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>${FRAME_CSS}</style></head><body>${html || '<p style="color:var(--muted)"><em>No description provided.</em></p>'}</body></html>`}
-      onLoad={onLoad}
-    />
-  )
 }
 
 const typeLabel = (i: Item) => (i.type === 'pr' ? (i.draft ? 'Draft PR' : 'PR') : i.type === 'advisory' ? 'Security advisory' : 'Issue')
@@ -477,8 +445,22 @@ function ForceMergeDialog({ details, onConfirm, onClose }: { details: ItemDetail
   )
 }
 
-function ReviewDialog({ details, method, run, onClose }: { details: ItemDetails; method?: MergeMethod; run: (a: ItemAction) => Promise<void>; onClose: () => void }) {
-  const [event, setEvent] = useState<ReviewEvent>('APPROVE')
+function ReviewDialog({
+  details,
+  method,
+  run,
+  onClose,
+  pending,
+  onSubmitted,
+}: {
+  details: ItemDetails
+  method?: MergeMethod
+  run: (a: ItemAction) => Promise<void>
+  onClose: () => void
+  pending: ReviewLineComment[]
+  onSubmitted: () => void
+}) {
+  const [event, setEvent] = useState<ReviewEvent>(pending.length ? 'COMMENT' : 'APPROVE')
   const [comment, setComment] = useState('')
   const [approved, setApproved] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -487,13 +469,16 @@ function ReviewDialog({ details, method, run, onClose }: { details: ItemDetails;
   useEffect(() => dialogRef.current?.showModal(), [])
   const headOid = details.pr!.headOid
   const canMerge = event === 'APPROVE' && !!method && mergeableOnceApproved(details)
-  const needsComment = event === 'REQUEST_CHANGES' && !comment.trim()
+  const needsComment = (event === 'REQUEST_CHANGES' || (event === 'COMMENT' && !pending.length)) && !comment.trim()
   const submit = async (merge: boolean) => {
     if (busy || needsComment) return
     setBusy(true)
     setError(null)
     try {
-      if (!approved) await run({ type: 'review', event, expectedHeadOid: headOid, comment: comment.trim() || undefined })
+      if (!approved) {
+        await run({ type: 'review', event, expectedHeadOid: headOid, comment: comment.trim() || undefined, comments: pending.length ? pending : undefined })
+        onSubmitted()
+      }
       if (merge) {
         setApproved(true)
         await run({ type: 'merge', method: method!, expectedHeadOid: headOid, force: false })
@@ -516,7 +501,15 @@ function ReviewDialog({ details, method, run, onClose }: { details: ItemDetails;
           <label>
             <input type="radio" name="event" checked={event === 'REQUEST_CHANGES'} onChange={() => setEvent('REQUEST_CHANGES')} /> Request changes
           </label>
+          <label>
+            <input type="radio" name="event" checked={event === 'COMMENT'} onChange={() => setEvent('COMMENT')} /> Comment
+          </label>
         </fieldset>
+        {pending.length > 0 && (
+          <p className="muted">
+            Includes {pending.length} line {pending.length === 1 ? 'comment' : 'comments'} from the Files tab.
+          </p>
+        )}
         <label>
           Comment
           <textarea
@@ -525,7 +518,7 @@ function ReviewDialog({ details, method, run, onClose }: { details: ItemDetails;
             disabled={approved}
             onChange={(e) => setComment(e.target.value)}
             onKeyDown={(e) => isSubmitKey(e) && (e.preventDefault(), submit(canMerge))}
-            placeholder={event === 'APPROVE' ? 'Optional, ⌘Enter to submit' : 'Required, ⌘Enter to submit'}
+            placeholder={needsComment ? 'Required, ⌘Enter to submit' : 'Optional, ⌘Enter to submit'}
             autoFocus
           />
         </label>
@@ -541,6 +534,10 @@ function ReviewDialog({ details, method, run, onClose }: { details: ItemDetails;
           {event === 'REQUEST_CHANGES' ? (
             <button type="submit" className="danger" disabled={busy || needsComment}>
               <AlertIcon /> Request changes
+            </button>
+          ) : event === 'COMMENT' ? (
+            <button type="submit" className="primary" disabled={busy || needsComment}>
+              <CommentIcon /> Submit comments
             </button>
           ) : canMerge ? (
             <>
@@ -564,13 +561,26 @@ function ReviewDialog({ details, method, run, onClose }: { details: ItemDetails;
   )
 }
 
-function Footer({ details, run }: { details: ItemDetails; run: (a: ItemAction) => Promise<void> }) {
+function Footer({
+  details,
+  run,
+  reviewing,
+  setReviewing,
+  pending,
+  onSubmitted,
+}: {
+  details: ItemDetails
+  run: (a: ItemAction) => Promise<void>
+  reviewing: boolean
+  setReviewing: (v: boolean) => void
+  pending: ReviewLineComment[]
+  onSubmitted: () => void
+}) {
   const { item, pr } = details
   const [comment, setComment] = useState('')
   const [duplicateOf, setDuplicateOf] = useState('')
   const [method, setMethod] = useState<MergeMethod | undefined>(pr?.defaultMergeMethod)
   const [forcing, setForcing] = useState(false)
-  const [reviewing, setReviewing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const menuRef = useRef<HTMLDetailsElement>(null)
@@ -674,7 +684,7 @@ function Footer({ details, run }: { details: ItemDetails; run: (a: ItemAction) =
         )}
         {busy && <span className="muted">Working…</span>}
       </div>
-      {reviewing && <ReviewDialog details={details} method={method} run={run} onClose={() => setReviewing(false)} />}
+      {reviewing && <ReviewDialog details={details} method={method} run={run} onClose={() => setReviewing(false)} pending={pending} onSubmitted={onSubmitted} />}
       {forcing && <ForceMergeDialog details={details} onConfirm={() => merge(true)} onClose={() => setForcing(false)} />}
     </footer>
   )
@@ -683,7 +693,10 @@ function Footer({ details, run }: { details: ItemDetails; run: (a: ItemAction) =
 export function Details({ id, aiTab, listItem, onItem, onClose, onHelp }: { id: string; aiTab?: boolean; listItem?: Item; onItem: (item: Item) => void; onClose: () => void; onHelp: () => void }) {
   const [details, setDetails] = useState<ItemDetails | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [tab, setTab] = useState<'conversation' | 'checks' | 'ai'>(() => (aiTab || location.hash === '#ai' ? 'ai' : 'conversation'))
+  const [tab, setTab] = useState<'conversation' | 'files' | 'checks' | 'ai'>(() => (aiTab || location.hash === '#ai' ? 'ai' : 'conversation'))
+  const [expanded, setExpanded] = useState(false)
+  const [reviewing, setReviewing] = useState(false)
+  const [pending, setPending] = useState<ReviewLineComment[]>([])
   const headingRef = useRef<HTMLHeadingElement>(null)
   const url = `/api/items/${encodeURIComponent(id)}`
 
@@ -706,7 +719,7 @@ export function Details({ id, aiTab, listItem, onItem, onClose, onHelp }: { id: 
   const item = details?.item ?? listItem
   const pr = details?.pr
   return (
-    <aside className="details" aria-label="Item details" aria-busy={!details}>
+    <aside className={expanded ? 'details expanded' : 'details'} aria-label="Item details" aria-busy={!details}>
       <ResizeHandle />
       <header className="details-head">
         <div className="details-top">
@@ -716,7 +729,12 @@ export function Details({ id, aiTab, listItem, onItem, onClose, onHelp }: { id: 
               {typeLabel(item)} · {itemRef(item)}
             </span>
           )}
-          <button type="button" className="icon-button hint" onClick={onHelp} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
+          {item?.type === 'pr' && (
+            <button type="button" className="icon-button hint" onClick={() => setExpanded(!expanded)} data-shortcut="x" aria-pressed={expanded} title={expanded ? 'Back to the sidebar (x)' : 'Full width (x)'}>
+              {expanded ? <ScreenNormalIcon /> : <ScreenFullIcon />}
+            </button>
+          )}
+          <button type="button" className="icon-button" onClick={onHelp} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
             <QuestionIcon />
           </button>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close details" title="Close (Esc)">
@@ -805,6 +823,10 @@ export function Details({ id, aiTab, listItem, onItem, onClose, onHelp }: { id: 
           <button type="button" role="tab" aria-selected={tab === 'conversation'} onClick={() => setTab('conversation')}>
             <CommentIcon /> Conversation <span className="count">{details.totalComments}</span>
           </button>
+          <button type="button" role="tab" aria-selected={tab === 'files'} onClick={() => setTab('files')} data-shortcut="f" title="Files changed (f)">
+            <FileDiffIcon /> Files <span className="count">{pr.changedFiles}</span>
+            {pending.length > 0 && <span className="chip pending-count">{pending.length} pending</span>}
+          </button>
           <button type="button" role="tab" aria-selected={tab === 'checks'} onClick={() => setTab('checks')}>
             <ChecklistIcon /> Checks & reviews <span className="count">{pr.checks.length}</span>
           </button>
@@ -820,9 +842,9 @@ export function Details({ id, aiTab, listItem, onItem, onClose, onHelp }: { id: 
           </p>
         )}
         {!details && !error && <p className="muted">Loading details…</p>}
-        {details && (pr && tab === 'checks' ? <Checks pr={pr} /> : pr && item && tab === 'ai' ? <AiReviewPanel item={item} pr={pr} /> : <Conversation details={details} />)}
+        {details && (pr && item && tab === 'files' ? <Files item={item} pending={pending} setPending={setPending} onReview={() => setReviewing(true)} /> : pr && tab === 'checks' ? <Checks pr={pr} /> : pr && item && tab === 'ai' ? <AiReviewPanel item={item} pr={pr} /> : <Conversation details={details} />)}
       </div>
-      {details && item?.type !== 'advisory' && <Footer details={details} run={run} />}
+      {details && item?.type !== 'advisory' && <Footer details={details} run={run} reviewing={reviewing} setReviewing={setReviewing} pending={pending} onSubmitted={() => setPending([])} />}
     </aside>
   )
 }

@@ -5,7 +5,7 @@ import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGENTS, NOTIFICATION_ACTIONS, TERMINALS, type AiReviewRequest, type NotificationAction, type NotificationsResponse, type ItemsResponse, type LaunchRequest, type SavedView, type Settings } from '../shared/types.ts'
 import { allItems, dataDir, getMeta, markRead, setMeta } from './db.ts'
-import { fetchDetails, fetchRepoOptions, findItem, matchItemRoute, parseAction, renderMarkdown, runAction } from './items.ts'
+import { fetchDetails, fetchFiles, fetchRepoOptions, findItem, matchItemRoute, parseAction, renderMarkdown, runAction } from './items.ts'
 import { MAX_BATCH, briefFor, queueBriefs, withBriefStatus } from './brief.ts'
 import { inboxNotifications, notificationActions, notificationSyncStatus, syncNotifications } from './notifications.ts'
 import { checkoutOptions, getSettings, launch, setSettings } from './launch.ts'
@@ -187,6 +187,7 @@ createServer(async (req, res) => {
       return sendJson(res, body)
     }
     if (itemRoute && !itemRoute[2] && req.method === 'GET') return sendJson(res, await fetchDetails(itemRoute[1]))
+    if (itemRoute?.[2] === '/files' && req.method === 'GET') return sendJson(res, await fetchFiles(itemRoute[1]))
     if (itemRoute?.[2] === '/review' && req.method === 'GET') return sendJson(res, getReview(itemRoute[1]))
     if (itemRoute?.[2] === '/review' && req.method === 'POST') {
       const item = findItem(itemRoute[1])

@@ -96,3 +96,21 @@ test('item routes accept legacy node ids with an encoded "="', async () => {
   assert.equal(matchItemRoute('/api/items/PR_kw%3d/actions')?.[2], '/actions')
   assert.equal(matchItemRoute('/api/items/a%2Fb'), null)
 })
+
+test('review actions take line comments and a plain comment event', async () => {
+  const { parseAction, matchItemRoute } = await import('./items.ts')
+  const oid = 'a'.repeat(40)
+  const line = { path: 'src/a.ts', line: 12, side: 'RIGHT', body: 'Why?' }
+  assert.deepEqual(parseAction({ type: 'review', event: 'COMMENT', expectedHeadOid: oid, comments: [line] }), {
+    type: 'review',
+    event: 'COMMENT',
+    expectedHeadOid: oid,
+    comment: undefined,
+    comments: [line],
+  })
+  assert.throws(() => parseAction({ type: 'review', event: 'COMMENT', expectedHeadOid: oid }), /needs a comment or line comments/)
+  assert.throws(() => parseAction({ type: 'review', event: 'APPROVE', expectedHeadOid: oid, comments: [{ ...line, side: 'UP' }] }), /side/)
+  assert.throws(() => parseAction({ type: 'review', event: 'APPROVE', expectedHeadOid: oid, comments: [{ ...line, line: 0 }] }), /line number/)
+  assert.throws(() => parseAction({ type: 'review', event: 'APPROVE', expectedHeadOid: oid, comments: [{ ...line, body: ' ' }] }), /body/)
+  assert.equal(matchItemRoute('/api/items/PR_kw/files')?.[2], '/files')
+})

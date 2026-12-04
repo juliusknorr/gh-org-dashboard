@@ -1,13 +1,15 @@
 import { mergeBlockers } from '../shared/merge.ts'
-import { REACTIONS, type Check, type Item, type ItemAction, type Reaction, type ItemDetails, type MergeMethod, type PrDetails, type RepoOptions, type Review, type ReviewEvent } from '../shared/types.ts'
+import { REACTIONS, type Check, type Item, type ItemAction, type Reaction, type ItemDetails, type MergeMethod, type PrDetails, type RepoOptions, type Review, type ReviewEvent, type ReviewLineComment, type PrFile, type PrFiles, type ReviewThread } from '../shared/types.ts'
 import { allItems, deleteItem, markRead, notificationsForItem, putNotifications, readAt, upsertItems } from './db.ts'
-import { COMMON_FIELDS, HttpError, ISSUE_FIELDS, PR_FIELDS, advisoryItem, advisoryPr, ensureOrgMembers, graphql, isAdvisoryId, isSyncedRepo, rest, toItem, type RawNode } from './sync.ts'
+import { COMMON_FIELDS, HttpError, ISSUE_FIELDS, PR_FIELDS, advisoryItem, advisoryPr, ensureOrgMembers, graphql, isAdvisoryId, isSyncedRepo, rest, restList, toItem, type RawNode } from './sync.ts'
 
 const MAX_COMMENT_LENGTH = 65536
 const MAX_REF_LENGTH = 200
 const MERGE_METHODS: MergeMethod[] = ['MERGE', 'SQUASH', 'REBASE']
 const CLOSE_REASONS = ['COMPLETED', 'NOT_PLANNED']
-const REVIEW_EVENTS: ReviewEvent[] = ['APPROVE', 'REQUEST_CHANGES']
+const REVIEW_EVENTS: ReviewEvent[] = ['APPROVE', 'REQUEST_CHANGES', 'COMMENT']
+const MAX_LINE_COMMENTS = 100
+const MAX_PATH_LENGTH = 1000
 const NO_RETRY = 1
 const MAX_LIST_ENTRIES = 50
 const OPTIONS_TTL_MS = 10 * 60 * 1000
@@ -144,7 +146,7 @@ const updateNotificationItems = (notified: ReturnType<typeof notificationsForIte
   notified.length && putNotifications(notified.map((n) => ({ ...n, item, itemFetchedAt: new Date().toISOString() })))
 
 // Legacy node ids end in "=", which the web app sends URL-encoded.
-export const matchItemRoute = (pathname: string) => pathname.replace(/%3D/gi, '=').match(/^\/api\/items\/([\w=-]{1,100})(\/actions|\/review)?$/)
+export const matchItemRoute = (pathname: string) => pathname.replace(/%3D/gi, '=').match(/^\/api\/items\/([\w=-]{1,100})(\/actions|\/review|\/files)?$/)
 
 export const findItem = (id: string): Item | null => allItems().find((i) => i.id === id) ?? notificationsForItem(id)[0]?.item ?? null
 
@@ -158,6 +160,19 @@ export function parseIssueRef(ref: string, currentRepo: string): { owner: string
 }
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_COMMENT_LENGTH
+
+function parseLineComments(value: unknown): ReviewLineComment[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > MAX_LINE_COMMENTS) throw new HttpError(400, `comments must be an array of at most ${MAX_LINE_COMMENTS} line comments`)
+  return value.map((c) => {
+    const { path, line, side, body } = (c ?? {}) as Record<string, unknown>
+    if (typeof path !== 'string' || !path || path.length > MAX_PATH_LENGTH) throw new HttpError(400, 'Each line comment needs a file path')
+    if (!Number.isInteger(line) || (line as number) < 1) throw new HttpError(400, 'Each line comment needs a line number')
+    if (side !== 'LEFT' && side !== 'RIGHT') throw new HttpError(400, 'side must be LEFT or RIGHT')
+    if (!isText(body)) throw new HttpError(400, `Each line comment needs a body of at most ${MAX_COMMENT_LENGTH} characters`)
+    return { path, line: line as number, side, body }
+  })
+}
 
 export function parseAction(body: unknown): ItemAction {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object')
@@ -187,7 +202,9 @@ export function parseAction(body: unknown): ItemAction {
       if (!REVIEW_EVENTS.includes(a.event as ReviewEvent)) throw new HttpError(400, `event must be one of ${REVIEW_EVENTS.join(', ')}`)
       if (typeof a.expectedHeadOid !== 'string' || !/^[0-9a-f]{40}$/.test(a.expectedHeadOid)) throw new HttpError(400, 'expectedHeadOid must be a commit SHA')
       if (a.event === 'REQUEST_CHANGES' && !comment?.trim()) throw new HttpError(400, 'Requesting changes needs a comment')
-      return { type: 'review', event: a.event as ReviewEvent, expectedHeadOid: a.expectedHeadOid, comment }
+      const comments = parseLineComments(a.comments)
+      if (a.event === 'COMMENT' && !comment?.trim() && !comments.length) throw new HttpError(400, 'A comment review needs a comment or line comments')
+      return { type: 'review', event: a.event as ReviewEvent, expectedHeadOid: a.expectedHeadOid, comment, comments }
     case 'react':
       if (typeof a.subjectId !== 'string' || !/^[\w=-]{1,100}$/.test(a.subjectId)) throw new HttpError(400, 'subjectId must be a comment id')
       if (!REACTIONS.includes(a.content as Reaction)) throw new HttpError(400, `content must be one of ${REACTIONS.join(', ')}`)
@@ -379,10 +396,10 @@ export async function runAction(id: string, action: ItemAction): Promise<ItemDet
       if (!pr) throw new HttpError(400, 'Only pull requests can be reviewed')
       if (pr.headOid !== action.expectedHeadOid) throw new HttpError(409, 'The pull request head changed since it was viewed', { headOid: pr.headOid })
       await mutate(
-        `mutation($id: ID!, $event: PullRequestReviewEvent!, $oid: GitObjectID!, $body: String) {
-          addPullRequestReview(input: { pullRequestId: $id, event: $event, commitOID: $oid, body: $body }) { clientMutationId }
+        `mutation($id: ID!, $event: PullRequestReviewEvent!, $oid: GitObjectID!, $body: String, $threads: [DraftPullRequestReviewThread]) {
+          addPullRequestReview(input: { pullRequestId: $id, event: $event, commitOID: $oid, body: $body, threads: $threads }) { clientMutationId }
         }`,
-        { id, event: action.event, oid: action.expectedHeadOid, body: action.comment?.trim() || null },
+        { id, event: action.event, oid: action.expectedHeadOid, body: action.comment?.trim() || null, threads: action.comments?.length ? action.comments : null },
       )
       break
     case 'labels': {
@@ -435,6 +452,51 @@ export async function runAction(id: string, action: ItemAction): Promise<ItemDet
   }
   const updated = await fetchDetails(id)
   return { ...updated, item: { ...updated.item, readAt: markRead([id], true)[id] ?? null } }
+}
+
+const MAX_FILES = 3000
+const FILES_CACHE_SIZE = 20
+const filesCache = new Map<string, PrFile[]>()
+
+type RawFile = { filename: string; previous_filename?: string; status: string; additions: number; deletions: number; patch?: string }
+type ThreadNode = {
+  path: string
+  line: number | null
+  diffSide: 'LEFT' | 'RIGHT'
+  isResolved: boolean
+  isOutdated: boolean
+  comments: { nodes: { id: string; author: { login: string } | null; createdAt: string; bodyHTML: string; url: string }[] }
+}
+
+const THREADS_QUERY = `query($id: ID!) { node(id: $id) { ... on PullRequest {
+  headRefOid
+  reviewThreads(first: 100) { nodes { path line diffSide isResolved isOutdated
+    comments(first: 50) { nodes { id author { login } createdAt bodyHTML url } } } }
+} } }`
+
+// Files only change with the head commit, so they are cached by it; review threads are always fetched fresh.
+export async function fetchFiles(id: string): Promise<PrFiles> {
+  const item = findItem(id)
+  if (!item || item.type !== 'pr') throw new HttpError(404, 'Unknown pull request')
+  const data = await graphql<{ node: { headRefOid: string; reviewThreads: { nodes: ThreadNode[] } } | null }>(THREADS_QUERY, { id })
+  if (!data.node) throw new HttpError(404, 'Pull request not found')
+  const key = `${id}:${data.node.headRefOid}`
+  let files = filesCache.get(key)
+  if (!files) {
+    const raw = await restList<RawFile>(`/repos/${item.repo}/pulls/${item.number}/files?per_page=100`)
+    files = raw.map((f) => ({ path: f.filename, previousPath: f.previous_filename ?? null, status: f.status, additions: f.additions, deletions: f.deletions, patch: f.patch ?? null }))
+    filesCache.set(key, files)
+    if (filesCache.size > FILES_CACHE_SIZE) filesCache.delete(filesCache.keys().next().value!)
+  }
+  const threads: ReviewThread[] = data.node.reviewThreads.nodes.map((t) => ({
+    path: t.path,
+    line: t.line,
+    side: t.diffSide,
+    resolved: t.isResolved,
+    outdated: t.isOutdated,
+    comments: t.comments.nodes.map((c) => ({ id: c.id, author: c.author?.login ?? null, createdAt: c.createdAt, bodyHTML: c.bodyHTML, url: c.url })),
+  }))
+  return { headOid: data.node.headRefOid, files, threads, truncated: files.length >= MAX_FILES }
 }
 
 export async function renderMarkdown(body: unknown): Promise<{ html: string }> {

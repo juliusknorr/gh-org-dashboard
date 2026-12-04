@@ -109,6 +109,9 @@ test('review actions take line comments and a plain comment event', async () => 
     comments: [line],
   })
   assert.throws(() => parseAction({ type: 'review', event: 'COMMENT', expectedHeadOid: oid }), /needs a comment or line comments/)
+  assert.deepEqual(parseAction({ type: 'auto-merge', method: 'SQUASH', expectedHeadOid: oid }), { type: 'auto-merge', method: 'SQUASH', expectedHeadOid: oid })
+  assert.deepEqual(parseAction({ type: 'auto-merge', method: null, expectedHeadOid: oid }), { type: 'auto-merge', method: null, expectedHeadOid: oid })
+  assert.throws(() => parseAction({ type: 'auto-merge', method: 'FAST', expectedHeadOid: oid }), /method must be null or one of/)
   assert.throws(() => parseAction({ type: 'review', event: 'APPROVE', expectedHeadOid: oid, comments: [{ ...line, side: 'UP' }] }), /side/)
   assert.throws(() => parseAction({ type: 'review', event: 'APPROVE', expectedHeadOid: oid, comments: [{ ...line, line: 0 }] }), /line number/)
   assert.throws(() => parseAction({ type: 'review', event: 'APPROVE', expectedHeadOid: oid, comments: [{ ...line, body: ' ' }] }), /body/)

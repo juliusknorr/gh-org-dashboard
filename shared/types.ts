@@ -161,11 +161,14 @@ export interface PrDetails {
   headRef: string
   baseRef: string
   mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
+  mergeStateStatus: 'BEHIND' | 'BLOCKED' | 'CLEAN' | 'DIRTY' | 'DRAFT' | 'HAS_HOOKS' | 'UNKNOWN' | 'UNSTABLE'
   checks: Check[]
   reviews: Review[]
   mergeMethods: MergeMethod[]
   defaultMergeMethod: MergeMethod
   viewerCanMergeAsAdmin: boolean
+  autoMergeAllowed: boolean
+  autoMerge: { enabledBy: string | null; method: MergeMethod } | null
   additions: number
   deletions: number
   changedFiles: number
@@ -177,6 +180,7 @@ export interface ItemDetails {
   comments: Comment[]
   totalComments: number
   viewerCanClose: boolean
+  viewer: string | null
   pr: PrDetails | null
 }
 
@@ -219,6 +223,7 @@ export type ItemAction =
   | { type: 'close'; reason: 'COMPLETED' | 'NOT_PLANNED'; comment?: string }
   | { type: 'duplicate'; of: string; comment?: string }
   | { type: 'merge'; method: MergeMethod; expectedHeadOid: string; force: boolean }
+  | { type: 'auto-merge'; method: MergeMethod | null; expectedHeadOid: string }
   | { type: 'labels'; add: string[]; remove: string[] }
   | { type: 'assignees'; add: string[]; remove: string[] }
   | { type: 'reviewers'; add: string[]; remove: string[] }

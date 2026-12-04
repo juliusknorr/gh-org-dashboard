@@ -1,7 +1,7 @@
 import { mergeBlockers } from '../shared/merge.ts'
 import { REACTIONS, type Check, type Item, type ItemAction, type Reaction, type ItemDetails, type MergeMethod, type PrDetails, type RepoOptions, type Review, type ReviewEvent, type ReviewLineComment, type PrFile, type PrFiles, type ReviewThread } from '../shared/types.ts'
 import { allItems, deleteItem, markRead, notificationsForItem, putNotifications, readAt, upsertItems } from './db.ts'
-import { COMMON_FIELDS, HttpError, ISSUE_FIELDS, PR_FIELDS, advisoryItem, advisoryPr, ensureOrgMembers, graphql, isAdvisoryId, isSyncedRepo, rest, restList, toItem, type RawNode } from './sync.ts'
+import { COMMON_FIELDS, HttpError, ISSUE_FIELDS, PR_FIELDS, advisoryItem, advisoryPr, ensureOrgMembers, graphql, isAdvisoryId, isSyncedRepo, rest, viewerLogin, restList, toItem, type RawNode } from './sync.ts'
 
 const MAX_COMMENT_LENGTH = 65536
 const MAX_REF_LENGTH = 200
@@ -23,9 +23,10 @@ const DETAIL_FIELDS = `
   recentComments: comments(last: 50) { nodes { id author { login } createdAt bodyHTML url } }`
 
 const PR_DETAIL_FIELDS = `
-  headRefOid headRefName baseRefName mergeable additions deletions changedFiles viewerCanMergeAsAdmin
+  headRefOid headRefName baseRefName mergeable mergeStateStatus additions deletions changedFiles viewerCanMergeAsAdmin
+  autoMergeRequest { enabledBy { login } mergeMethod }
   latestReviews(first: 50) { nodes { author { login } state submittedAt } }
-  repository { squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod }
+  repository { squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod }
   commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
     __typename
     ... on CheckRun { name conclusion status detailsUrl }
@@ -53,12 +54,14 @@ type PrNode = DetailNode & {
   headRefName: string
   baseRefName: string
   mergeable: PrDetails['mergeable']
+  mergeStateStatus: PrDetails['mergeStateStatus']
   additions: number
   deletions: number
   changedFiles: number
   viewerCanMergeAsAdmin: boolean
+  autoMergeRequest: { enabledBy: { login: string } | null; mergeMethod: MergeMethod } | null
   latestReviews: { nodes: { author: { login: string } | null; state: Review['state']; submittedAt: string | null }[] }
-  repository: { squashMergeAllowed: boolean; mergeCommitAllowed: boolean; rebaseMergeAllowed: boolean; viewerDefaultMergeMethod: MergeMethod }
+  repository: { squashMergeAllowed: boolean; mergeCommitAllowed: boolean; rebaseMergeAllowed: boolean; autoMergeAllowed: boolean; viewerDefaultMergeMethod: MergeMethod }
   commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: CheckContext[] } } | null } }[] }
 }
 
@@ -78,11 +81,14 @@ function toPrDetails(node: PrNode): PrDetails {
     headRef: node.headRefName,
     baseRef: node.baseRefName,
     mergeable: node.mergeable,
+    mergeStateStatus: node.mergeStateStatus,
     checks: (node.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? []).map(toCheck),
     reviews: node.latestReviews.nodes.map((r) => ({ author: r.author?.login ?? null, state: r.state, submittedAt: r.submittedAt })),
     mergeMethods: MERGE_METHODS.filter((m) => allowed[m]),
     defaultMergeMethod: node.repository.viewerDefaultMergeMethod,
     viewerCanMergeAsAdmin: node.viewerCanMergeAsAdmin,
+    autoMergeAllowed: node.repository.autoMergeAllowed,
+    autoMerge: node.autoMergeRequest && { enabledBy: node.autoMergeRequest.enabledBy?.login ?? null, method: node.autoMergeRequest.mergeMethod },
     additions: node.additions,
     deletions: node.deletions,
     changedFiles: node.changedFiles,
@@ -109,6 +115,7 @@ async function fetchAdvisoryDetails(id: string): Promise<ItemDetails> {
     comments: [],
     totalComments: item.comments,
     viewerCanClose: false,
+    viewer: await viewerLogin(),
     pr: null,
   }
 }
@@ -138,6 +145,7 @@ export async function fetchDetails(id: string): Promise<ItemDetails> {
     comments: node.recentComments.nodes.map((c) => ({ id: c.id, author: c.author?.login ?? null, createdAt: c.createdAt, bodyHTML: c.bodyHTML, url: c.url })),
     totalComments: node.comments.totalCount,
     viewerCanClose: node.viewerCanClose,
+    viewer: await viewerLogin(),
     pr: item.type === 'pr' ? toPrDetails(node as PrNode) : null,
   }
 }
@@ -198,6 +206,10 @@ export function parseAction(body: unknown): ItemAction {
       if (typeof a.expectedHeadOid !== 'string' || !/^[0-9a-f]{40}$/.test(a.expectedHeadOid)) throw new HttpError(400, 'expectedHeadOid must be a commit SHA')
       if (typeof a.force !== 'boolean') throw new HttpError(400, 'force must be a boolean')
       return { type: 'merge', method: a.method as MergeMethod, expectedHeadOid: a.expectedHeadOid, force: a.force }
+    case 'auto-merge':
+      if (a.method !== null && !MERGE_METHODS.includes(a.method as MergeMethod)) throw new HttpError(400, `method must be null or one of ${MERGE_METHODS.join(', ')}`)
+      if (typeof a.expectedHeadOid !== 'string' || !/^[0-9a-f]{40}$/.test(a.expectedHeadOid)) throw new HttpError(400, 'expectedHeadOid must be a commit SHA')
+      return { type: 'auto-merge', method: a.method as MergeMethod | null, expectedHeadOid: a.expectedHeadOid }
     case 'review':
       if (!REVIEW_EVENTS.includes(a.event as ReviewEvent)) throw new HttpError(400, `event must be one of ${REVIEW_EVENTS.join(', ')}`)
       if (typeof a.expectedHeadOid !== 'string' || !/^[0-9a-f]{40}$/.test(a.expectedHeadOid)) throw new HttpError(400, 'expectedHeadOid must be a commit SHA')
@@ -227,7 +239,7 @@ export function parseAction(body: unknown): ItemAction {
       return { type: a.type, add, remove }
     }
     default:
-      throw new HttpError(400, 'type must be one of comment, close, duplicate, merge, review, labels, assignees, reviewers')
+      throw new HttpError(400, 'type must be one of comment, close, duplicate, merge, auto-merge, review, labels, assignees, reviewers')
   }
 }
 
@@ -392,6 +404,23 @@ export async function runAction(id: string, action: ItemAction): Promise<ItemDet
       )
       break
     }
+    case 'auto-merge':
+      if (!pr) throw new HttpError(400, 'Only pull requests can auto-merge')
+      if (action.method === null) {
+        await mutate(`mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }`, { id })
+        break
+      }
+      if (pr.headOid !== action.expectedHeadOid) throw new HttpError(409, 'The pull request head changed since it was viewed', { headOid: pr.headOid })
+      if (!pr.autoMergeAllowed) throw new HttpError(400, 'Auto-merge is not enabled in this repository')
+      if (!pr.mergeMethods.includes(action.method)) throw new HttpError(400, `Merge method ${action.method} is not allowed, use one of ${pr.mergeMethods.join(', ')}`)
+      if (mergeBlockers(details).hard.length) throw new HttpError(409, `Merge blocked: ${mergeBlockers(details).hard.join('; ')}`)
+      await mutate(
+        `mutation($id: ID!, $method: PullRequestMergeMethod!, $oid: GitObjectID!) {
+          enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $oid }) { clientMutationId }
+        }`,
+        { id, method: action.method, oid: action.expectedHeadOid },
+      )
+      break
     case 'review':
       if (!pr) throw new HttpError(400, 'Only pull requests can be reviewed')
       if (pr.headOid !== action.expectedHeadOid) throw new HttpError(409, 'The pull request head changed since it was viewed', { headOid: pr.headOid })

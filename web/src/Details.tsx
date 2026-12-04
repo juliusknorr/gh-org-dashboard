@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type SyntheticEvent } from 'react'
 import type { AiReview, AiReviewRequest, AiReviewTurn, Item, ItemAction, ItemDetails, MergeMethod, PrDetails, RepoOptions, Review, ReviewEvent, ReviewLineComment } from '../../shared/types.ts'
-import { mergeBlockers, mergeableOnceApproved, reviewState } from '../../shared/merge.ts'
+import { mergeBlockers, mergeOptions, mergeableOnceApproved, type MergeOption } from '../../shared/merge.ts'
 import {
   AlertIcon,
   CheckIcon,
+  CheckCircleIcon,
+  ClockIcon,
   ChecklistIcon,
   CodeReviewIcon,
   CommentIcon,
@@ -125,28 +127,41 @@ function ResizeHandle() {
 
 const PASSING = ['SUCCESS', 'NEUTRAL', 'SKIPPED']
 
-function PrSummary({ item, pr, onShowChecks }: { item: Item; pr: PrDetails; onShowChecks: () => void }) {
-  const review = reviewState(item, pr)
+const REVIEW_VERB: Partial<Record<Review['state'], string>> = { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes', COMMENTED: 'commented' }
+
+function PrSummary({ details, onShowChecks }: { details: ItemDetails; onShowChecks: () => void }) {
+  const { item, viewer } = details
+  const pr = details.pr!
   const passed = pr.checks.filter((c) => PASSING.includes(c.conclusion ?? '')).length
+  const reviews = latestReviews(pr.reviews)
+    .filter((r) => REVIEW_VERB[r.state])
+    .toSorted((a, b) => Number(b.author === viewer) - Number(a.author === viewer))
+  const viewerRequested = !!viewer && item.reviewRequests.includes(viewer)
   return (
     <>
       <p className="byline">
         <GitBranchIcon /> <code>{pr.headRef}</code> → <code>{pr.baseRef}</code> · <span className="add">+{pr.additions}</span>{' '}
-        <span className="del">−{pr.deletions}</span> · {pr.changedFiles} files
-      </p>
-      <p className="byline">
+        <span className="del">−{pr.deletions}</span> · {pr.changedFiles} files ·
         <button type="button" className="link" onClick={onShowChecks}>
           {item.ci ? <CiIcon ci={item.ci} /> : <DotFillIcon />} {pr.checks.length ? `${passed}/${pr.checks.length} checks passed` : 'No checks'}
         </button>
-        ·
-        <button type="button" className="link" onClick={onShowChecks}>
-          {review ? <ReviewIcon state={review} /> : <EyeIcon />} {review ? review.replace('_', ' ').toLowerCase() : 'no reviews'}
-        </button>
+      </p>
+      <p className="review-chips">
+        {viewerRequested && (
+          <span className="chip review-chip mine requested">
+            <EyeIcon /> Your review is requested
+          </span>
+        )}
+        {reviews.map((r) => (
+          <span key={r.author ?? ''} className={`chip review-chip review-${r.state.toLowerCase()}${r.author === viewer ? ' mine' : ''}`} title={r.submittedAt ?? undefined}>
+            <ReviewIcon state={r.state} /> {r.author === viewer ? 'You' : (r.author ?? 'ghost')} {REVIEW_VERB[r.state]}
+          </span>
+        ))}
+        {!reviews.length && !viewerRequested && <span className="muted">No reviews yet</span>}
       </p>
     </>
   )
 }
-
 function Checks({ pr }: { pr: PrDetails }) {
   const reviews = latestReviews(pr.reviews)
   return (
@@ -561,6 +576,58 @@ function ReviewDialog({
   )
 }
 
+function MergeStatus({ details, blockers }: { details: ItemDetails; blockers: { hard: string[]; soft: string[] } }) {
+  const auto = details.pr?.autoMerge
+  if (blockers.hard.length)
+    return (
+      <p className="merge-status error">
+        <AlertIcon /> Can't merge: {blockers.hard.join(' · ')}
+      </p>
+    )
+  if (auto)
+    return (
+      <p className="merge-status info">
+        <ClockIcon /> Auto-merge ({auto.method.toLowerCase()}) enabled by {auto.enabledBy === details.viewer ? 'you' : (auto.enabledBy ?? 'ghost')}, waiting on {blockers.soft.join(' · ').toLowerCase() || 'GitHub'}
+      </p>
+    )
+  if (!blockers.soft.length)
+    return (
+      <p className="merge-status ok">
+        <CheckCircleIcon /> Ready to merge
+      </p>
+    )
+  return (
+    <p className="merge-status warn">
+      <AlertIcon /> Not ready: {blockers.soft.join(' · ')}
+    </p>
+  )
+}
+
+const MERGE_LABELS: Record<MergeOption, string> = {
+  merge: 'Merge',
+  'approve-merge': 'Approve and merge',
+  'auto-merge': 'Enable auto-merge',
+  'approve-auto-merge': 'Approve and auto-merge',
+  'disable-auto-merge': 'Disable auto-merge',
+  force: 'Force merge…',
+}
+
+function MergeButton({ option, primary, disabled, onClick, adminHint }: { option: MergeOption; primary: boolean; disabled: boolean; onClick: () => void; adminHint: boolean }) {
+  const force = option === 'force'
+  const Icon = force ? AlertIcon : option.includes('auto') ? ClockIcon : option.startsWith('approve') ? CheckIcon : GitMergeIcon
+  return (
+    <button
+      type="button"
+      className={force ? 'danger' : primary && option !== 'disable-auto-merge' ? 'primary' : undefined}
+      disabled={disabled}
+      onClick={onClick}
+      title={force && adminHint ? 'You are not an admin here, branch protection may still refuse the merge' : undefined}
+    >
+      <Icon /> {MERGE_LABELS[option]}
+    </button>
+  )
+}
+
 function Footer({
   details,
   run,
@@ -587,13 +654,13 @@ function Footer({
   const body = comment.trim()
   const withComment = body ? { comment: body } : {}
   const closeLabel = body ? 'Comment and close' : 'Close'
-  const submit = async (action: ItemAction) => {
+  const submit = async (...actions: ItemAction[]) => {
     if (menuRef.current) menuRef.current.open = false
     setBusy(true)
     setError(null)
     try {
-      await run(action)
-      if (action.type !== 'merge') setComment('')
+      for (const action of actions) await run(action)
+      if (actions[0].type === 'comment' || actions[0].type === 'close' || actions[0].type === 'duplicate') setComment('')
       setDuplicateOf('')
     } catch (e) {
       setError((e as Error).message)
@@ -603,30 +670,24 @@ function Footer({
   }
   const merge = (force: boolean) => pr && method && submit({ type: 'merge', method, expectedHeadOid: pr.headOid, force })
   const blockers = pr && item.state === 'open' ? mergeBlockers(details) : null
+  const options = mergeOptions(details)
+  const runOption = (option: MergeOption) => {
+    if (!pr || !method) return
+    const approve: ItemAction = { type: 'review', event: 'APPROVE', expectedHeadOid: pr.headOid }
+    const auto: ItemAction = { type: 'auto-merge', method, expectedHeadOid: pr.headOid }
+    if (option === 'merge') return merge(false)
+    if (option === 'approve-merge') return submit(approve, { type: 'merge', method, expectedHeadOid: pr.headOid, force: false })
+    if (option === 'auto-merge') return submit(auto)
+    if (option === 'approve-auto-merge') return submit(approve, auto)
+    if (option === 'disable-auto-merge') return submit({ type: 'auto-merge', method: null, expectedHeadOid: pr.headOid })
+    setForcing(true)
+  }
   const canClose = item.state === 'open' && details.viewerCanClose
 
   return (
     <footer className="details-foot">
       <Composer repo={item.repo} value={comment} onChange={setComment} />
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {blockers && blockers.hard.length + blockers.soft.length > 0 && (
-        <p className={blockers.hard.length ? 'error' : 'warn'}>
-          <AlertIcon /> {[...blockers.hard, ...blockers.soft].join(' · ')}
-        </p>
-      )}
       <div className="row">
-        <button type="button" disabled={busy || !body} onClick={() => submit({ type: 'comment', body })}>
-          <CommentIcon /> Comment
-        </button>
-        {pr && item.state === 'open' && (
-          <button type="button" disabled={busy} onClick={() => setReviewing(true)} data-shortcut="r" title="Review (r)">
-            <CodeReviewIcon /> Review…
-          </button>
-        )}
         {canClose && (
           <details className="menu" ref={menuRef}>
             <summary className="button">
@@ -656,34 +717,46 @@ function Footer({
             </div>
           </details>
         )}
-        {pr && blockers && !blockers.hard.length && (
-          <span className="merge">
-            <select value={method} onChange={(e) => setMethod(e.target.value as MergeMethod)} aria-label="Merge method">
-              {pr.mergeMethods.map((m) => (
-                <option key={m} value={m}>
-                  {m.toLowerCase()}
-                </option>
-              ))}
-            </select>
-            {blockers.soft.length ? (
-              <button
-                type="button"
-                className="danger"
-                disabled={busy}
-                onClick={() => setForcing(true)}
-                title={pr.viewerCanMergeAsAdmin ? undefined : 'You are not an admin here, branch protection may still refuse the merge'}
-              >
-                <AlertIcon /> Force merge…
-              </button>
-            ) : (
-              <button type="button" className="primary" disabled={busy} onClick={() => merge(false)}>
-                <GitMergeIcon /> Merge
-              </button>
-            )}
-          </span>
-        )}
-        {busy && <span className="muted">Working…</span>}
+        <span className="spacer" />
+        <button type="button" className={pr && item.state === 'open' ? undefined : 'primary'} disabled={busy || !body} onClick={() => submit({ type: 'comment', body })}>
+          <CommentIcon /> Comment
+        </button>
       </div>
+      {pr && blockers && (
+        <section className="merge-box" aria-label="Review and merge">
+          <div className="row">
+            <MergeStatus details={details} blockers={blockers} />
+            <span className="spacer" />
+            <button type="button" disabled={busy} onClick={() => setReviewing(true)} data-shortcut="r" title="Review (r)">
+              <CodeReviewIcon /> Review…
+            </button>
+          </div>
+          {options.length > 0 && (
+            <div className="row">
+              {options.filter((o) => o !== 'force').map((option, i) => (
+                <MergeButton key={option} option={option} primary={i === 0} disabled={busy || !method} onClick={() => runOption(option)} adminHint={!pr.viewerCanMergeAsAdmin} />
+              ))}
+              {pr.mergeMethods.length > 1 && !options.includes('disable-auto-merge') && (
+                <select value={method} onChange={(e) => setMethod(e.target.value as MergeMethod)} aria-label="Merge method">
+                  {pr.mergeMethods.map((m) => (
+                    <option key={m} value={m}>
+                      {m.toLowerCase()}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <span className="spacer" />
+              {options.includes('force') && <MergeButton option="force" primary={false} disabled={busy || !method} onClick={() => runOption('force')} adminHint={!pr.viewerCanMergeAsAdmin} />}
+            </div>
+          )}
+        </section>
+      )}
+      {busy && <p className="muted">Working…</p>}
+      {error && (
+        <p className="error" role="alert">
+          <AlertIcon /> {error}
+        </p>
+      )}
       {reviewing && <ReviewDialog details={details} method={method} run={run} onClose={() => setReviewing(false)} pending={pending} onSubmitted={onSubmitted} />}
       {forcing && <ForceMergeDialog details={details} onConfirm={() => merge(true)} onClose={() => setForcing(false)} />}
     </footer>
@@ -761,7 +834,7 @@ export function Details({ id, aiTab, listItem, onItem, onClose, onHelp }: { id: 
             )}
           </p>
         )}
-        {pr && item && <PrSummary item={item} pr={pr} onShowChecks={() => setTab('checks')} />}
+        {details?.pr && <PrSummary details={details} onShowChecks={() => setTab('checks')} />}
         {item?.type === 'advisory' && (
           <p className="row">
             {item.labels.map((l) => (

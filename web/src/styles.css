@@ -182,7 +182,6 @@ iframe.html { display: block; flex: none; width: 100%; height: 0; border: 0; }
 .composer textarea { font: inherit; padding: 0.4rem; resize: vertical; max-height: 40vh; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 .composer-preview { max-height: 30vh; min-height: 3.5rem; overflow-y: auto; padding: 0.2rem 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 .details-foot .row { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
-.details-foot .merge { margin-left: auto; display: inline-flex; gap: 0.4rem; }
 .details-foot select, .menu-body input { font: inherit; padding: 0.2rem; width: auto; }
 .details-foot button, summary.button { white-space: nowrap; }
 .menu { position: relative; }
@@ -513,3 +512,16 @@ aside.details.expanded .files-summary { margin-inline: -2rem; padding-inline: 2r
   .hljs-built_in, .hljs-type, .hljs-params, .hljs-variable { color: #ffa657; }
   .hljs-name, .hljs-tag { color: #7ee787; }
 }
+.details-foot .spacer { flex: 1; }
+.merge-box { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.65rem 0.75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.merge-status { font-weight: 500; }
+.merge-status.ok { color: var(--open); }
+.merge-status.info { color: var(--accent); }
+.review-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; font-size: 12px; }
+.review-chip { display: inline-flex; align-items: center; gap: 0.3rem; background: var(--bg-alt); border: 1px solid var(--border); color: var(--fg); font-weight: normal; }
+.review-chip.mine { font-weight: 600; }
+.review-chip.mine.review-approved { background: color-mix(in srgb, var(--open) 15%, var(--bg)); border-color: var(--open); color: var(--open); }
+.review-chip.mine.review-changes_requested { background: color-mix(in srgb, var(--closed) 12%, var(--bg)); border-color: var(--closed); color: var(--closed); }
+.review-chip.requested { border-color: var(--warn); color: var(--warn); }
+.merge-box button.danger { background: none; border-color: transparent; }
+.merge-box button.danger:hover { border-color: var(--closed); }

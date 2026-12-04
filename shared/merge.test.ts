@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mergeBlockers, mergeableOnceApproved } from './merge.ts'
+import { mergeBlockers, mergeOptions, mergeableOnceApproved } from './merge.ts'
 import type { Item, ItemDetails, PrDetails } from './types.ts'
 
 const details = (item: Partial<Item> = {}, pr: Partial<PrDetails> = {}): ItemDetails => ({
@@ -9,7 +9,8 @@ const details = (item: Partial<Item> = {}, pr: Partial<PrDetails> = {}): ItemDet
   comments: [],
   totalComments: 0,
   viewerCanClose: true,
-  pr: { mergeable: 'MERGEABLE', reviews: [], ...pr } as PrDetails,
+  viewer: 'me',
+  pr: { mergeable: 'MERGEABLE', reviews: [], autoMergeAllowed: true, autoMerge: null, mergeStateStatus: 'BLOCKED', ...pr } as PrDetails,
 })
 
 test('mergeBlockers', () => {
@@ -27,4 +28,21 @@ test('mergeableOnceApproved', () => {
   assert.equal(mergeableOnceApproved(details({ ci: 'PENDING' })), false)
   assert.equal(mergeableOnceApproved(details({}, { mergeable: 'UNKNOWN' })), false)
   assert.equal(mergeableOnceApproved(details({}, { mergeable: 'CONFLICTING' })), false)
+})
+
+test('mergeOptions prefers approving over force merging', () => {
+  const pending = { reviewDecision: 'REVIEW_REQUIRED', author: 'them' } as const
+  assert.deepEqual(mergeOptions(details()), ['merge'])
+  assert.deepEqual(mergeOptions(details(pending)), ['approve-merge', 'force'])
+  assert.deepEqual(mergeOptions(details({ ...pending, ci: 'PENDING' })), ['approve-auto-merge', 'force'])
+  assert.deepEqual(mergeOptions(details({ ...pending, ci: 'PENDING', author: 'me' })), ['auto-merge', 'force'])
+  const approvedByMe: Partial<PrDetails> = { reviews: [{ author: 'me', state: 'APPROVED', submittedAt: null }] }
+  assert.deepEqual(mergeOptions(details(pending, { ...approvedByMe })), ['auto-merge', 'force'])
+  assert.deepEqual(mergeOptions(details({ ...pending, ci: 'PENDING' }, { autoMerge: { enabledBy: 'me', method: 'SQUASH' } })), ['disable-auto-merge', 'force'])
+  assert.deepEqual(mergeOptions(details({ ...pending, ci: 'FAILURE', reviewDecision: 'CHANGES_REQUESTED' })), ['auto-merge', 'force'])
+  assert.deepEqual(mergeOptions(details(pending, { autoMerge: { enabledBy: 'me', method: 'SQUASH' } })), ['approve-merge', 'disable-auto-merge', 'force'])
+  assert.deepEqual(mergeOptions(details({ ...pending, ci: 'PENDING' }, { mergeStateStatus: 'UNSTABLE' })), ['force'])
+  assert.deepEqual(mergeOptions(details({ ci: 'FAILURE' }, { autoMergeAllowed: false })), ['force'])
+  assert.deepEqual(mergeOptions(details({}, { mergeable: 'CONFLICTING' })), [])
+  assert.deepEqual(mergeOptions(details({ state: 'merged' })), [])
 })

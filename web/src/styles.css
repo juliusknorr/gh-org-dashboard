@@ -445,3 +445,4 @@ a.team-value:hover { text-decoration: underline; }
   .inbox-open { grid-template-columns: 16px 20px minmax(0, 1fr) 70px; }
   .inbox-open .chip { display: none; }
 }
+.action-error { display: flex; align-items: center; gap: 0.5rem; }

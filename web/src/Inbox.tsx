@@ -68,11 +68,14 @@ function setParams(params: Record<string, string>, replace = false) {
 function useNotifications() {
   const [data, setData] = useState<NotificationsResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Done and mute hide threads right away; a poll landing before GitHub answered must not bring them back.
+  const pending = useRef(new Set<string>())
   const load = useCallback(async () => {
     try {
       const res = await fetch('/api/notifications')
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
-      setData(await res.json())
+      const body: NotificationsResponse = await res.json()
+      setData({ ...body, notifications: body.notifications.filter((n) => !pending.current.has(n.id)) })
       setError(null)
     } catch (e) {
       setError(String(e))
@@ -93,13 +96,22 @@ function useNotifications() {
   }, [])
   const act = useCallback(
     async (ids: string[], action: NotificationAction) => {
-      const result = await post<{ done: string[]; failed: Record<string, string> }>('/api/notifications/actions', { ids, action })
-      if (action === 'read') result.done.forEach((id) => patch(id, { unread: false }))
-      else remove(result.done)
-      const failed = Object.values(result.failed)
-      if (failed.length) throw new Error(`${failed.length} failed: ${failed[0]}`)
+      if (action === 'read') ids.forEach((id) => patch(id, { unread: false }))
+      else {
+        ids.forEach((id) => pending.current.add(id))
+        remove(ids)
+      }
+      try {
+        const result = await post<{ done: string[]; failed: Record<string, string> }>('/api/notifications/actions', { ids, action })
+        const failed = Object.values(result.failed)
+        if (failed.length) throw new Error(`${failed.length} failed: ${failed[0]}`)
+      } finally {
+        ids.forEach((id) => pending.current.delete(id))
+        // Brings back whatever GitHub refused.
+        if (action !== 'read') void load()
+      }
     },
-    [patch, remove],
+    [patch, remove, load],
   )
   const sync = useCallback(async () => {
     const sync = await post<NotificationsResponse['sync']>('/api/notifications/sync', {})
@@ -233,7 +245,7 @@ function Triage({
   position: number
   total: number
   onMove: (step: number) => void
-  onAct: (action: NotificationAction) => Promise<void>
+  onAct: (action: NotificationAction) => void
   onBack: () => void
   onBrief: (fresh: boolean) => void
   onReplied: () => void
@@ -275,8 +287,8 @@ function Triage({
         Escape: onBack,
         j: () => onMove(1),
         k: () => onMove(-1),
-        e: () => void run('Done', () => onAct('done')),
-        m: () => void run('Muted', () => onAct('mute')),
+        e: () => onAct('done'),
+        m: () => onAct('mute'),
         g: () => onBrief(true),
         d: () => draftRef.current?.focus(),
       }
@@ -403,10 +415,10 @@ function Triage({
         )}
       </div>
       <div className="row triage-actions">
-        <button type="button" className="primary" disabled={busy} onClick={() => run('Done', () => onAct('done'))} title="Done (e)">
+        <button type="button" className="primary" disabled={busy} onClick={() => onAct('done')} title="Done (e)">
           <CheckIcon /> Done <kbd>e</kbd>
         </button>
-        <button type="button" disabled={busy} onClick={() => run('Muted', () => onAct('mute'))} title="Unsubscribe and mark done (m)">
+        <button type="button" disabled={busy} onClick={() => onAct('mute')} title="Unsubscribe and mark done (m)">
           <MuteIcon /> Mute <kbd>m</kbd>
         </button>
         {busy && <span className="muted">Working…</span>}
@@ -432,6 +444,7 @@ export function Inbox({ search, header }: { search: string; header: (children: R
   const all = data?.notifications ?? []
   const filtered = useMemo(() => all.filter((n) => matchesQuery(n, q)), [all, q])
   const [cursor, setCursor] = useState('')
+  const [actionError, setActionError] = useState<string | null>(null)
   const [helpOpen, setHelpOpen] = useState(false)
   const [detailsKey, setDetailsKey] = useState(0)
   const open = useCallback((id: string) => setParams({ n: id }), [])
@@ -461,12 +474,12 @@ export function Inbox({ search, header }: { search: string; header: (children: R
     const next = filtered[Math.max(0, Math.min(filtered.length - 1, position + step))]
     if (next) setParams({ n: next.id }, true)
   }
-  const actOnCurrent = async (action: NotificationAction) => {
+  const actOnCurrent = (action: NotificationAction) => {
     const next = nextAfter(filtered, current)
-    await act([current], action)
     setParams({ n: next ?? '' }, true)
+    act([current], action).catch((e) => setActionError(`${action === 'mute' ? 'Mute' : 'Done'} failed: ${(e as Error).message}`))
   }
-  const bulk = (ids: string[], action: NotificationAction) => act(ids, action).catch((e) => setError((e as Error).message))
+  const bulk = (ids: string[], action: NotificationAction) => act(ids, action).catch((e) => setActionError((e as Error).message))
   const unsummarized = filtered.filter((n) => !isFresh(n) && n.briefStatus !== 'running').slice(0, MAX_SUMMARIZE)
   const trivial = filtered.filter((n) => isFresh(n) && n.brief!.action === 'ack')
 
@@ -512,6 +525,14 @@ export function Inbox({ search, header }: { search: string; header: (children: R
       {error && (
         <p className="error" role="alert">
           {error}
+        </p>
+      )}
+      {actionError && (
+        <p className="error action-error" role="alert">
+          {actionError}
+          <button type="button" className="icon-button" onClick={() => setActionError(null)} aria-label="Dismiss">
+            <XIcon />
+          </button>
         </p>
       )}
       {!selected && <Sidebar all={all} q={q} />}

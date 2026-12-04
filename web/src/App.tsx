@@ -36,7 +36,7 @@ import { Team } from './Team.tsx'
 import { CommentIcon, DotFillIcon, DotIcon, GitPullRequestIcon, IssueOpenedIcon, SidebarCollapseIcon, SidebarExpandIcon, SyncIcon, XIcon } from '@primer/octicons-react'
 import { AuthorBadge, CiIcon, ReviewIcon, StateIcon, Time, textColor } from './format.tsx'
 
-const ROW_HEIGHT = 36
+const ROW_HEIGHT = 40
 const SYNC_POLL_MS = 2000
 const IDLE_POLL_MS = 30_000
 const EMPTY: Item[] = []

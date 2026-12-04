@@ -162,7 +162,7 @@ createServer(async (req, res) => {
     }
     if (pathname === '/api/items' && req.method === 'GET') {
       const items = allItems().map((i) => ({ ...i, member: isOrgMember(i.repo, i.author) }))
-      const body: ItemsResponse = { presets: presetRepos(), core: presetCore(), settings: getSettings(), items, sync: getSyncStatus(), viewer: await viewerLogin() }
+      const body: ItemsResponse = { presets: presetRepos(), ...(await presetCore()), settings: getSettings(), items, sync: getSyncStatus(), viewer: await viewerLogin() }
       return sendJson(res, body)
     }
     if (itemRoute && !itemRoute[2] && req.method === 'GET') return sendJson(res, await fetchDetails(itemRoute[1]))

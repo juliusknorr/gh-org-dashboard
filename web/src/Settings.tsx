@@ -97,7 +97,7 @@ function Presets({ onSaved }: { onSaved: () => void }) {
   return (
     <>
       <h2>Presets</h2>
-      <p className="muted">Each preset is a team view. Add one GitHub org or owner/repo per line, and the GitHub handles of the core team. Everyone else counts as community.</p>
+      <p className="muted">Each preset is a team view. Add one GitHub org or owner/repo per line, and the GitHub handles or teams of the core team. Everyone else counts as community.</p>
       {rows.map((row, i) => (
         <fieldset key={i} className="ov-card">
           <label>
@@ -120,10 +120,10 @@ function Presets({ onSaved }: { onSaved: () => void }) {
               rows={Math.max(3, row.core.split('\n').length + 1)}
               value={row.core}
               onChange={(e) => change(i, { core: e.target.value })}
-              placeholder={'octocat\nhubot'}
+              placeholder={'octocat\nmy-org/my-team'}
               spellCheck={false}
             />
-            <span className="muted">Leave empty to use org members.</span>
+            <span className="muted">GitHub handles or teams as org/team, including child teams. Teams also show up as groups on the Team page. Leave empty to use org members.</span>
           </label>
           <button type="button" onClick={() => setRows(rows.filter((_, j) => j !== i))} disabled={rows.length === 1}>
             <TrashIcon /> Remove preset

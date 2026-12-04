@@ -3,6 +3,9 @@ import { MarkGithubIcon } from '@primer/octicons-react'
 import type { Activity, Item } from '../../shared/types.ts'
 import { DAY, RANGES, isoDate } from './overview.ts'
 import { GROUPS, STALE_DAYS, members, rangeStart, reviewsPerWeek, summary, team, type Group, type Metric, type Summary, type Team as TeamData } from './team.ts'
+
+const ACTIVITY_MEMBERS = 25
+const NO_TEAMS: Record<string, string[]> = {}
 import { StateIcon, Time, itemRef } from './format.tsx'
 import { orgOf } from './filters.ts'
 
@@ -32,7 +35,7 @@ const DurationCard = ({ label, noun, value, metric }: { label: string; noun: str
 )
 
 function useActivity(preset: string | null, org: string, logins: string[], from: number) {
-  const [state, setState] = useState<{ key: string; data: Record<string, Activity> | null; error: string | null }>({ key: '', data: null, error: null })
+  const [state, setState] = useState<{ key: string; data: Record<string, Activity | null> | null; error: string | null }>({ key: '', data: null, error: null })
   const key = preset && logins.length ? `/api/activity?${new URLSearchParams({ preset, org, logins: logins.join(','), from: isoDate(from) })}` : ''
   useEffect(() => {
     if (!key) return
@@ -50,7 +53,7 @@ function useActivity(preset: string | null, org: string, logins: string[], from:
   return state.key === key ? state : { data: null, error: null }
 }
 
-type Row = Summary & { activity?: Activity }
+type Row = Summary & { activity?: Activity | null }
 type Cell = { value: number | null; href?: string; time?: boolean }
 const count = (m: Metric): Cell => ({ value: m.count, href: m.href })
 const COLUMNS: [key: string, label: string, cell: (s: Row) => Cell][] = [
@@ -273,19 +276,21 @@ function Repos({ repos }: { repos: TeamData['repos'] }) {
   )
 }
 
-export function Team({ items, search, preset, core }: { items: Item[]; search: string; preset: string | null; core: string[] }) {
+export function Team({ items, search, preset, core, teams = NO_TEAMS }: { items: Item[]; search: string; preset: string | null; core: string[]; teams?: Record<string, string[]> }) {
   const params = new URLSearchParams(search)
   const weeks = RANGES.includes(Number(params.get('weeks'))) ? Number(params.get('weeks')) : 12
   const login = params.get('member') ?? ''
-  const group = (params.get('group') ?? 'core') as Group
+  const group = params.get('group') ?? 'core'
+  const teamLogins = teams[group]
   const org = params.get('org') ?? ''
   const orgs = useMemo(() => [...new Set(items.map(orgOf))].sort(), [items])
-  const people = useMemo(() => members(org ? items.filter((i) => orgOf(i) === org) : items, weeks, Date.now(), core, group), [items, org, weeks, core, group])
+  const people = useMemo(() => members(org ? items.filter((i) => orgOf(i) === org) : items, weeks, Date.now(), teamLogins ?? core, teamLogins ? 'core' : (group as Group)), [items, org, weeks, core, group, teamLogins])
   const summaries = useMemo(() => (login ? [] : people.map((m) => summary(items, m.login, weeks, Date.now(), org))), [items, people, login, weeks, org])
   const t = useMemo(() => (login ? team(items, login, weeks, Date.now(), org) : null), [items, login, weeks, org])
-  // ponytail: server caps /api/activity at 100 logins, members beyond the most active 100 show no review stats
-  const logins = useMemo(() => (login ? [login] : people.slice(0, 100).map((m) => m.login)), [login, people])
+  // ponytail: GitHub contributions queries take ~1s per member, so only the most active members get review stats
+  const logins = useMemo(() => (login ? [login] : people.slice(0, ACTIVITY_MEMBERS).map((m) => m.login)), [login, people])
   const activity = useActivity(preset, org, logins, rangeStart(weeks, Date.now()))
+  const failed = Object.values(activity.data ?? {}).filter((a) => a === null).length
   const reviewSeries = useMemo(() => (t ? reviewsPerWeek(t.series, activity.data?.[login]?.reviews ?? []) : []), [t, activity.data, login])
   const rows = summaries.map((s) => ({ ...s, activity: activity.data?.[s.login] }))
 
@@ -309,7 +314,7 @@ export function Team({ items, search, preset, core }: { items: Item[]; search: s
         <label>
           Group
           <select value={group} onChange={(e) => navigate(search, { group: e.target.value === 'core' ? '' : e.target.value })}>
-            {Object.entries(GROUPS).map(([value, label]) => (
+            {[...Object.entries(GROUPS), ...Object.keys(teams).map((t) => [t, t])].map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
@@ -340,6 +345,8 @@ export function Team({ items, search, preset, core }: { items: Item[]; search: s
         </label>
         <span className="muted">since {isoDate(rangeStart(weeks, Date.now()))}</span>
         {activity.error && <span className="error" role="alert">Reviews and comments: {activity.error}</span>}
+        {failed > 0 && <span className="error" role="alert">Reviews and comments failed for {failed === 1 ? '1 member' : `${failed} members`}, try again later</span>}
+        {!login && people.length > ACTIVITY_MEMBERS && <span className="muted">Reviews and comments for the {ACTIVITY_MEMBERS} most active members</span>}
       </div>
       {!t ? (
         rows.length ? (

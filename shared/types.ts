@@ -65,6 +65,7 @@ export interface Activity {
 export interface ItemsResponse {
   presets: Record<string, string[]>
   core: Record<string, string[]>
+  teams: Record<string, Record<string, string[]>>
   settings: Settings
   items: Item[]
   sync: SyncStatus

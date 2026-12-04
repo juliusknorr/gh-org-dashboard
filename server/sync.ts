@@ -9,6 +9,8 @@ const presetsFile = process.env.PRESETS_FILE ?? fileURLToPath(new URL('../preset
 export const configDir = dirname(presetsFile)
 const SOURCE = /^[\w.-]{1,39}(\/[\w.-]{1,100})?$/
 export const LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})$/i
+const TEAM = /^[\w.-]{1,39}\/[\w.-]{1,100}$/
+export const isTeam = (entry: string) => entry.includes('/')
 
 type Presets = Record<string, Preset>
 
@@ -21,8 +23,8 @@ function validatePresets(presets: unknown): Presets {
       if (!Array.isArray(sources) || !sources.length || sources.length > 200 || !sources.every((s) => typeof s === 'string' && SOURCE.test(s))) {
         throw new Error(`"${name}" needs a list of "org" or "owner/repo" entries`)
       }
-      if (!Array.isArray(core) || core.length > 500 || !core.every((l) => typeof l === 'string' && LOGIN.test(l))) {
-        throw new Error(`"${name}" core team must be a list of GitHub handles`)
+      if (!Array.isArray(core) || core.length > 500 || !core.every((l) => typeof l === 'string' && (LOGIN.test(l) || TEAM.test(l)))) {
+        throw new Error(`"${name}" core team must be a list of GitHub handles or org/team entries`)
       }
       return [name, { sources, core }]
     }),
@@ -39,7 +41,47 @@ let SOURCES = sourcesOf(PRESETS)
 export const getPresets = () => PRESETS
 const sourceRepos: Record<string, string[]> = JSON.parse(getMeta('sourceRepos') ?? '{}')
 
-export const presetCore = (): Record<string, string[]> => Object.fromEntries(Object.entries(PRESETS).map(([name, p]) => [name, p.core]))
+const TEAM_CACHE_MS = 10 * 60 * 1000
+const cache = new Map<string, { at: number; value: Promise<unknown> }>()
+
+export function cached<T>(key: string, ms: number, load: () => Promise<T>): Promise<T> {
+  const hit = cache.get(key)
+  if (hit && Date.now() - hit.at < ms) return hit.value as Promise<T>
+  const value = load()
+  value.catch(() => cache.delete(key))
+  cache.set(key, { at: Date.now(), value })
+  return value
+}
+
+export const teamMembers = (entry: string) =>
+  cached(`team ${entry.toLowerCase()}`, TEAM_CACHE_MS, async () => {
+    const [org, slug] = entry.split('/')
+    const query = `query($org: String!, $slug: String!, $cursor: String) {
+      organization(login: $org) { team(slug: $slug) { members(first: 100, after: $cursor, membership: ALL) { pageInfo { hasNextPage endCursor } nodes { login } } } }
+    }`
+    const logins: string[] = []
+    let cursor: string | null = null
+    do {
+      const data: { organization: { team: { members: Page<{ login: string }> } | null } | null } = await graphql(query, { org, slug, cursor })
+      const page = data.organization?.team?.members
+      if (!page) throw new HttpError(404, `Team ${entry} not found or not readable, the token needs read:org`)
+      logins.push(...page.nodes.map((m) => m.login))
+      cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null
+    } while (cursor)
+    return logins
+  })
+
+export async function presetCore(): Promise<{ core: Record<string, string[]>; teams: Record<string, Record<string, string[]>> }> {
+  const core: Record<string, string[]> = {}
+  const teams: Record<string, Record<string, string[]>> = {}
+  for (const [name, p] of Object.entries(PRESETS)) {
+    const entries = p.core.filter(isTeam)
+    const lists = await Promise.all(entries.map((t) => teamMembers(t).catch((err): string[] => (console.warn(`team ${t}: ${err.message}`), []))))
+    teams[name] = Object.fromEntries(entries.map((t, i) => [t, lists[i]]))
+    core[name] = [...new Set([...p.core.filter((l) => !isTeam(l)), ...lists.flat()])]
+  }
+  return { core, teams }
+}
 
 export const presetRepos = (): Record<string, string[]> =>
   Object.fromEntries(Object.entries(PRESETS).map(([name, { sources }]) => [name, sources.flatMap((s) => sourceRepos[s] ?? (s.includes('/') ? [s] : []))]))
@@ -549,6 +591,9 @@ export async function savePresets(body: unknown): Promise<Presets> {
   }
   const missing = await missingSources(sourcesOf(presets))
   if (missing.length) throw new HttpError(400, `Not found on GitHub or not accessible: ${missing.join(', ')}`)
+  const teams = [...new Set(Object.values(presets).flatMap((p) => p.core.filter(isTeam)))]
+  const failed = (await Promise.all(teams.map((t) => teamMembers(t).then(() => null, (err) => err.message)))).filter(Boolean)
+  if (failed.length) throw new HttpError(400, failed.join('; '))
   writeFileSync(presetsFile, `${JSON.stringify(presets, null, 2)}\n`)
   PRESETS = presets
   SOURCES = sourcesOf(presets)

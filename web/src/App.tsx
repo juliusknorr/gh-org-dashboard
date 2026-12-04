@@ -761,7 +761,7 @@ export function App() {
         ) : page === '/reviews' ? (
           <AiReviews items={items} viewer={data.data?.viewer ?? null} selected={reviewItem} />
         ) : page === '/team' ? (
-          <Team items={items} search={search} preset={data.preset} core={(data.preset && data.data?.core[data.preset]) || EMPTY_LOGINS} />
+          <Team items={items} search={search} preset={data.preset} core={(data.preset && data.data?.core[data.preset]) || EMPTY_LOGINS} teams={(data.preset && data.data?.teams?.[data.preset]) || undefined} />
         ) : (
           <Overview items={items} search={search} />
         )}

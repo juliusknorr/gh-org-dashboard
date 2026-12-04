@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { hostname, networkInterfaces } from 'node:os'
 import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGENTS, TERMINALS, type AiReviewRequest, type ItemsResponse, type LaunchRequest, type SavedView, type Settings } from '../shared/types.ts'
@@ -9,9 +11,12 @@ import { fetchDetails, fetchRepoOptions, parseAction, renderMarkdown, runAction 
 import { checkoutOptions, getSettings, launch, setSettings } from './launch.ts'
 import { getReview, listReviews, pruneReview, startReview } from './review.ts'
 import { activity } from './activity.ts'
+import { remoteGate } from './remote.ts'
 import { HttpError, LOGIN, configDir, getPresets, getSyncStatus, isOrgMember, presetCore, presetRepos, savePresets, startSync, viewerLogin } from './sync.ts'
 
 const PORT = Number(process.env.PORT ?? 3001)
+const REMOTE_PORT = Number(process.env.REMOTE_PORT) || 0
+const REMOTE_HOST = process.env.REMOTE_HOST ?? '0.0.0.0'
 const dataPath = fileURLToPath(dataDir).replace(/\/$/, '')
 const folders = [
   { name: 'Config', path: configDir, files: 'presets.json, mapping.json, .env' },
@@ -136,6 +141,34 @@ async function readJson<T>(req: IncomingMessage): Promise<T> {
   }
 }
 
+const REMOTE_KEY = 'remoteKey'
+const newRemoteKey = () => {
+  const key = randomBytes(24).toString('base64url')
+  setMeta(REMOTE_KEY, key)
+  return key
+}
+const remoteKey = () => getMeta(REMOTE_KEY) ?? newRemoteKey()
+
+function remoteInfo(key: string) {
+  const name = hostname().replace(/\.local$/, '')
+  const ips = Object.values(networkInterfaces()).flatMap((list) => (list ?? []).filter((a) => a.family === 'IPv4' && !a.internal).map((a) => a.address))
+  const urls = REMOTE_PORT ? [`${name}.local`, ...ips].map((host) => `http://${host}:${REMOTE_PORT}/?key=${key}`) : []
+  return { port: REMOTE_PORT, urls }
+}
+
+const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+
+function sendLogin(res: ServerResponse, error?: string): void {
+  res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CONTENT_SECURITY_POLICY, 'referrer-policy': 'no-referrer' })
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>GitHub org dashboard</title></head>
+<body style="font: 16px/1.4 system-ui, sans-serif; margin: 2rem 1rem; max-width: 30rem">
+<h1 style="font-size: 1.3rem">Phone access</h1>
+<p>Open the link from Settings → Phone access on the Mac, or paste the key here.</p>
+${error ? `<p role="alert" style="color: #cf222e">${escapeHtml(error)}</p>` : ''}
+<form method="get"><input name="key" type="password" autocomplete="off" aria-label="Access key" required style="font: inherit; width: 100%; padding: 0.4rem"> <button style="font: inherit; margin-top: 0.5rem">Open dashboard</button></form>
+</body></html>`)
+}
+
 async function serveStatic(pathname: string, res: ServerResponse): Promise<void> {
   const filePath = normalize(join(distDir, decodeURIComponent(pathname)))
   const candidate = filePath.startsWith(distDir) && !filePath.endsWith(sep) ? filePath : join(distDir, 'index.html')
@@ -151,13 +184,19 @@ async function serveStatic(pathname: string, res: ServerResponse): Promise<void>
   res.writeHead(404).end('Not found')
 }
 
-createServer(async (req, res) => {
+async function handle(req: IncomingMessage, res: ServerResponse, remote: boolean): Promise<void> {
   const { pathname, searchParams } = new URL(req.url ?? '/', 'http://localhost')
   const itemRoute = pathname.match(/^\/api\/items\/([\w=-]{1,100})(\/actions|\/review)?$/)
   const optionsRoute = pathname.match(/^\/api\/repos\/([^/]+)\/options$/)
   const optionsRepo = optionsRoute && decodeURIComponent(optionsRoute[1])
   try {
-    if (pathname.startsWith('/api/')) {
+    if (remote) {
+      const gate = remoteGate(req, remoteKey())
+      if (gate.status === 'login') return sendLogin(res, gate.error)
+      if (gate.status === 'redirect') return void res.writeHead(303, { location: gate.location, 'set-cookie': gate.cookie, 'referrer-policy': 'no-referrer' }).end()
+      if (gate.status === 'unauthorized') return sendJson(res, { error: 'Unauthorized' }, 401)
+      if (gate.status === 'forbidden') return sendJson(res, { error: 'Only available on the Mac' }, 403)
+    } else if (pathname.startsWith('/api/')) {
       if (!isLocal(req.headers.host) || (req.method === 'POST' && !isTrustedPost(req))) return sendJson(res, { error: 'Forbidden' }, 403)
     }
     if (pathname === '/api/items' && req.method === 'GET') {
@@ -210,6 +249,8 @@ createServer(async (req, res) => {
       await pruneReview(id)
       return sendJson(res, listReviews())
     }
+    if (pathname === '/api/remote' && req.method === 'GET') return sendJson(res, remoteInfo(remoteKey()))
+    if (pathname === '/api/remote' && req.method === 'POST') return sendJson(res, remoteInfo(newRemoteKey()))
     if (pathname === '/api/sync' && req.method === 'GET') return sendJson(res, getSyncStatus())
     if (pathname === '/api/sync' && req.method === 'POST') return sendJson(res, startSync())
     if (pathname === '/api/folders' && req.method === 'GET') return sendJson(res, folders)
@@ -243,7 +284,10 @@ createServer(async (req, res) => {
     console.error(err)
     sendJson(res, { error: 'Internal error' }, 500)
   }
-}).listen(PORT, '127.0.0.1', () => console.log(`listening on http://localhost:${PORT}`))
+}
+
+createServer((req, res) => handle(req, res, false)).listen(PORT, '127.0.0.1', () => console.log(`listening on http://localhost:${PORT}`))
+if (REMOTE_PORT) createServer((req, res) => handle(req, res, true)).listen(REMOTE_PORT, REMOTE_HOST, () => console.log(`phone access on ${REMOTE_HOST}:${REMOTE_PORT}`))
 
 startSync()
 setInterval(startSync, SYNC_INTERVAL_MS)

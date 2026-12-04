@@ -20,8 +20,56 @@ export function Settings({ onSaved }: { onSaved: () => void }) {
     <div className="settings">
       <Presets onSaved={onSaved} />
       <LaunchForm onSaved={onSaved} />
+      <PhoneAccess />
       <Folders />
     </div>
+  )
+}
+
+type Remote = { port: number; urls: string[] }
+
+function PhoneAccess() {
+  const [remote, setRemote] = useState<Remote | null>(null)
+  const [error, setError] = useState('')
+
+  const load = (init?: RequestInit) =>
+    fetch('/api/remote', init)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(res.status === 403 ? 'Only shown on the Mac' : `${res.status} ${res.statusText}`))))
+      .then(setRemote, (err: Error) => setError(err.message))
+
+  useEffect(() => void load(), [])
+
+  const rotate = () => {
+    if (confirm('Create a new key? Phones that use the old one have to sign in again.')) void load({ method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+  }
+
+  return (
+    <>
+      <h2>Phone access</h2>
+      {error && <p className="muted">{error}</p>}
+      {remote && !remote.port && (
+        <p className="muted">
+          Off. Add <code>REMOTE_PORT=3002</code> to the <code>.env</code> file in the config folder below and restart to open the dashboard from your phone on the same network.
+        </p>
+      )}
+      {remote && remote.port > 0 && (
+        <>
+          <p className="muted">Open one of these links on your phone once. The key travels unencrypted over the local network, so only use it on a network you trust.</p>
+          <ul className="remote-urls">
+            {remote.urls.map((url) => (
+              <li key={url}>
+                <code>{url}</code>
+              </li>
+            ))}
+          </ul>
+          <p>
+            <button type="button" className="danger" onClick={rotate}>
+              New key
+            </button>
+          </p>
+        </>
+      )}
+    </>
   )
 }
 

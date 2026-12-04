@@ -389,3 +389,33 @@ a.team-value:hover { text-decoration: underline; }
 .team-members :is(thead th:first-child, tbody th) { text-align: left; }
 .team-members tbody tr:last-child :is(th, td) { border-bottom: 0; }
 .team-members tbody tr:hover { background: var(--bg-alt); }
+
+/* phone */
+@media (max-width: 700px) {
+  .layout, .layout.with-details, .layout.filters-hidden, .layout.filters-hidden.with-details, .layout.page, .layout.page.with-details { grid-template-columns: minmax(0, 1fr); height: 100dvh; }
+  .layout > header { flex-wrap: wrap; row-gap: 0.4rem; padding: 0.5rem; gap: 0.5rem; }
+  .layout > header .sync { margin-left: 0; }
+  .tabs { overflow-x: auto; max-width: 100%; }
+  .layout > aside:not(.details), .layout > main { grid-row: 3; grid-column: 1; }
+  .layout > aside:not(.details) { z-index: 5; background: var(--bg); border-right: 0; }
+  aside.details { position: fixed; inset: 0; z-index: 10; background: var(--bg); border-left: 0; }
+  .resize-handle, .shortcut-hints, .details-top .hint, .col-launch, .col-ai { display: none !important; }
+  thead { display: none; }
+  table { min-width: 0; width: 100%; }
+  tbody tr {
+    height: 56px;
+    grid-template-columns: 32px 24px minmax(0, 1fr) auto;
+    grid-template-areas: "read type title status" "read type ref updated";
+  }
+  tbody td { padding: 0 0.3rem; }
+  td.col-author, td.col-assignees, td.col-labels, td.col-comments, td.col-created { display: none; }
+  td.col-read { grid-area: read; justify-content: center; }
+  td.col-type { grid-area: type; }
+  td.col-title { grid-area: title; align-self: end; }
+  td.col-title a { pointer-events: none; color: inherit; text-decoration: none; }
+  td.col-status { grid-area: status; align-self: end; }
+  td.col-ref { grid-area: ref; display: block; min-width: 0; align-self: start; line-height: 24px; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
+  td.col-updated { grid-area: updated; align-self: start; font-size: 12px; }
+  td.col-read button { padding: 8px; }
+  .menu-body { min-width: min(280px, calc(100vw - 32px)); }
+}

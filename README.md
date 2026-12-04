@@ -66,7 +66,18 @@ Optional `.env` in the project root:
 GITHUB_TOKEN=                   # default: `gh auth token`
 PORT=3001
 CMUX_SOCKET_PASSWORD=           # only with cmux socketControlMode "password"
+REMOTE_PORT=                    # phone access, e.g. 3002, off when empty
+REMOTE_HOST=0.0.0.0             # 127.0.0.1 when only reached through `tailscale serve`
 ```
+
+## Phone access
+
+With `REMOTE_PORT` set, the server also listens on that port for other devices. Settings → Phone access
+shows links with a random key: open one on the phone once and a cookie keeps you signed in, or paste the key
+on the sign-in page (needed again after "Add to Home Screen" on iOS). "New key" signs out every phone.
+Settings, presets, agent sessions and Finder stay on the Mac. The phone port is plain HTTP, so use it on a
+network you trust, or put `tailscale serve --bg 3002` in front for HTTPS from anywhere on your tailnet.
+The desktop app reads `REMOTE_PORT` from the `.env` in its app data folder.
 
 ## Details sidebar
 

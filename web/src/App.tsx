@@ -35,7 +35,9 @@ import { Team } from './Team.tsx'
 import { CommentIcon, DotFillIcon, DotIcon, IssueOpenedIcon, SidebarCollapseIcon, SidebarExpandIcon, SyncIcon, XIcon } from '@primer/octicons-react'
 import { AuthorBadge, CiIcon, ReviewIcon, StateIcon, Time, textColor } from './format.tsx'
 
-const ROW_HEIGHT = 36
+const PHONE = matchMedia('(max-width: 700px)').matches // ponytail: read once, a resize past the breakpoint needs a reload
+const HEADER_HEIGHT = 36
+const ROW_HEIGHT = PHONE ? 56 : 36
 const SYNC_POLL_MS = 2000
 const IDLE_POLL_MS = 30_000
 const EMPTY: Item[] = []
@@ -448,7 +450,7 @@ const FILTERS_HIDDEN_KEY = 'filters-hidden'
 function useFiltersHidden() {
   const [hidden, setHidden] = useState(() => {
     try {
-      return localStorage.getItem(FILTERS_HIDDEN_KEY) === '1'
+      return PHONE || localStorage.getItem(FILTERS_HIDDEN_KEY) === '1'
     } catch {
       return false
     }
@@ -456,7 +458,7 @@ function useFiltersHidden() {
   const toggle = () =>
     setHidden((h) => {
       try {
-        localStorage.setItem(FILTERS_HIDDEN_KEY, h ? '0' : '1')
+        if (!PHONE) localStorage.setItem(FILTERS_HIDDEN_KEY, h ? '0' : '1')
       } catch {}
       return !h
     })
@@ -495,8 +497,8 @@ function Items({ data, error, sync, replaceItem, setRead, preset, setPreset }: D
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 10,
-    scrollMargin: ROW_HEIGHT,
-    scrollPaddingStart: ROW_HEIGHT,
+    scrollMargin: HEADER_HEIGHT,
+    scrollPaddingStart: HEADER_HEIGHT,
   })
 
   const [launchItem, setLaunchItem] = useState<Item | null>(null)
@@ -626,7 +628,7 @@ function Items({ data, error, sync, replaceItem, setRead, preset, setPreset }: D
             {virtualizer.getVirtualItems().map((v) => {
               const row = rows[v.index]
               return (
-                <tr key={row.id} data-id={row.id} className={isUnread(row.original) ? 'unread' : undefined} aria-selected={row.id === filters.item} style={{ transform: `translateY(${v.start - ROW_HEIGHT}px)` }}>
+                <tr key={row.id} data-id={row.id} className={isUnread(row.original) ? 'unread' : undefined} aria-selected={row.id === filters.item} style={{ transform: `translateY(${v.start - HEADER_HEIGHT}px)` }}>
                   {row.getAllCells().map((cell) => (
                     <td key={cell.id} className={`col-${cell.column.id}`}>
                       <table.FlexRender cell={cell} />

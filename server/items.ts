@@ -143,6 +143,9 @@ export async function fetchDetails(id: string): Promise<ItemDetails> {
 const updateNotificationItems = (notified: ReturnType<typeof notificationsForItem>, item: Item) =>
   notified.length && putNotifications(notified.map((n) => ({ ...n, item, itemFetchedAt: new Date().toISOString() })))
 
+// Legacy node ids end in "=", which the web app sends URL-encoded.
+export const matchItemRoute = (pathname: string) => pathname.replace(/%3D/gi, '=').match(/^\/api\/items\/([\w=-]{1,100})(\/actions|\/review)?$/)
+
 export const findItem = (id: string): Item | null => allItems().find((i) => i.id === id) ?? notificationsForItem(id)[0]?.item ?? null
 
 export function parseIssueRef(ref: string, currentRepo: string): { owner: string; name: string; number: number } | null {

@@ -5,7 +5,7 @@ import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGENTS, NOTIFICATION_ACTIONS, TERMINALS, type AiReviewRequest, type NotificationAction, type NotificationsResponse, type ItemsResponse, type LaunchRequest, type SavedView, type Settings } from '../shared/types.ts'
 import { allItems, dataDir, getMeta, markRead, setMeta } from './db.ts'
-import { fetchDetails, fetchRepoOptions, findItem, parseAction, renderMarkdown, runAction } from './items.ts'
+import { fetchDetails, fetchRepoOptions, findItem, matchItemRoute, parseAction, renderMarkdown, runAction } from './items.ts'
 import { MAX_BATCH, briefFor, queueBriefs, withBriefStatus } from './brief.ts'
 import { inboxNotifications, notificationActions, notificationSyncStatus, syncNotifications } from './notifications.ts'
 import { checkoutOptions, getSettings, launch, setSettings } from './launch.ts'
@@ -174,7 +174,7 @@ async function serveStatic(pathname: string, res: ServerResponse): Promise<void>
 createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url ?? '/', 'http://localhost')
   const notificationRoute = pathname.match(/^\/api\/notifications\/(\d{1,20})\/brief$/)
-  const itemRoute = pathname.match(/^\/api\/items\/([\w=-]{1,100})(\/actions|\/review)?$/)
+  const itemRoute = matchItemRoute(pathname)
   const optionsRoute = pathname.match(/^\/api\/repos\/([^/]+)\/options$/)
   const optionsRepo = optionsRoute && decodeURIComponent(optionsRoute[1])
   try {

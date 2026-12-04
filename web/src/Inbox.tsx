@@ -312,35 +312,46 @@ function Triage({
           <ChevronDownIcon />
         </button>
       </div>
-      <p className="muted">
-        <span className="chip reason">{REASON_LABELS[n.reason] ?? n.reason}</span> {ref(n)} · <Time iso={n.updatedAt} />
-        {n.lastReadAt && (
-          <>
-            {' '}
-            · last read <Time iso={n.lastReadAt} />
-          </>
-        )}
-      </p>
-      <h2>
-        <a href={n.url} target="_blank" rel="noreferrer">
-          {n.title}
-        </a>
-      </h2>
+      <header className="triage-head">
+        <p className="triage-meta">
+          <span className="chip reason">{REASON_LABELS[n.reason] ?? n.reason}</span>
+          <span>{ref(n)}</span>
+          <span>
+            updated <Time iso={n.updatedAt} />
+          </span>
+          {n.lastReadAt && (
+            <span>
+              last read <Time iso={n.lastReadAt} />
+            </span>
+          )}
+        </p>
+        <h2>
+          <a href={n.url} target="_blank" rel="noreferrer">
+            {n.title}
+          </a>
+        </h2>
+      </header>
       <div className="brief" aria-live="polite">
         <div className="row brief-head">
           <SparkleFillIcon /> <strong>AI summary</strong>
-          {brief && <span className={`chip action-${brief.action}`}>Suggested: {ACTION_LABELS[brief.action]}</span>}
           <button type="button" className="link" onClick={() => onBrief(true)} disabled={n.briefStatus === 'running'} title="Regenerate (g)">
             Regenerate
           </button>
         </div>
         {brief ? (
           <>
-            <p>{brief.summary}</p>
-            <p>
-              <strong>New:</strong> {brief.whatChanged}
-            </p>
-            <p className="muted">{brief.why}</p>
+            <section className="brief-section">
+              <h3>Summary</h3>
+              <p>{brief.summary}</p>
+            </section>
+            <section className="brief-section">
+              <h3>What's new</h3>
+              <p>{brief.whatChanged}</p>
+            </section>
+            <section className="brief-suggestion">
+              <span className={`chip action-${brief.action}`}>Suggested: {ACTION_LABELS[brief.action]}</span>
+              <p>{brief.why}</p>
+            </section>
           </>
         ) : n.briefStatus === 'failed' ? (
           <p className="error">{n.briefError}</p>
@@ -350,7 +361,7 @@ function Triage({
           </p>
         )}
         {brief?.comment && n.item && (
-          <div className="row">
+          <div className="row brief-react">
             <span className="muted">
               React to{' '}
               <a href={brief.comment.url} target="_blank" rel="noreferrer">
@@ -375,8 +386,10 @@ function Triage({
         {brief?.draft !== null && brief?.draft !== undefined && n.item && (
           <div className="draft">
             <label>
-              Drafted reply <span className="muted">(d to edit, ⌘Enter to post)</span>
-              <textarea ref={draftRef} rows={5} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onDraftKey} />
+              <span>
+                Drafted reply <span className="muted hint">d to edit, ⌘Enter to post</span>
+              </span>
+              <textarea ref={draftRef} rows={8} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onDraftKey} />
             </label>
             <button type="button" className="primary" disabled={busy || !draft.trim()} onClick={sendReply}>
               Post reply

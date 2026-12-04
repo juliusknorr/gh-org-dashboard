@@ -89,3 +89,10 @@ test('react actions only take known reactions and comment ids', async () => {
   assert.throws(() => parseAction({ type: 'react', subjectId: 'IC_kwDO1', content: 'LAUGH' }), /content must be one of/)
   assert.throws(() => parseAction({ type: 'react', subjectId: '../x', content: 'HEART' }), /subjectId/)
 })
+
+test('item routes accept legacy node ids with an encoded "="', async () => {
+  const { matchItemRoute } = await import('./items.ts')
+  assert.equal(matchItemRoute('/api/items/MDU6SXNzdWUyMTcyNzg3OTE%3D')?.[1], 'MDU6SXNzdWUyMTcyNzg3OTE=')
+  assert.equal(matchItemRoute('/api/items/PR_kw%3d/actions')?.[2], '/actions')
+  assert.equal(matchItemRoute('/api/items/a%2Fb'), null)
+})

@@ -211,7 +211,8 @@ export const ISSUE_FIELDS = `
   triageEvents: timelineItems(first: 30, itemTypes: [ISSUE_COMMENT, LABELED_EVENT]) { nodes {
     ... on IssueComment { createdAt author { login } }
     ... on LabeledEvent { createdAt actor { login } }
-  } }`
+  } }
+  closedByPullRequestsReferences(first: 1) { nodes { url } }`
 
 export const PR_FIELDS = `
   isDraft reviewDecision
@@ -239,6 +240,7 @@ export type RawNode = {
   reviewRequests?: { nodes: { requestedReviewer: { login?: string; slug?: string } | null }[] }
   commits?: { nodes: { commit: { statusCheckRollup: { state: CiState } | null } }[] }
   triageEvents?: { nodes: { createdAt: string; author?: { login: string } | null; actor?: { login: string } | null }[] }
+  closedByPullRequestsReferences?: { nodes: { url: string }[] }
 }
 
 type Author = { __typename?: string; login: string }
@@ -330,6 +332,7 @@ export function toItem(repo: string, node: RawNode): Item {
         .filter((r) => r.submittedAt && r.author?.login !== node.author?.login && !isBot(r.author))
         .map((r) => r.submittedAt!)
         .sort()[0] ?? null,
+    linkedPr: node.closedByPullRequestsReferences?.nodes[0]?.url ?? null,
     ...triage(repo, node),
   }
 }
@@ -412,13 +415,14 @@ type Advisory = {
   published_at: string | null
   closed_at: string | null
   withdrawn_at: string | null
+  private_fork: { full_name: string } | null
 }
 
 export const isAdvisoryId = (id: string) => id.startsWith('GHSA-')
 const SEVERITY_COLORS: Record<string, string> = { critical: 'b60205', high: 'd93f0b', medium: 'fbca04', low: 'c5def5' }
 const OPEN_ADVISORY_STATES = ['triage', 'draft']
 
-export function advisoryItem(a: Advisory): Item {
+export function advisoryItem(a: Advisory, linkedPr: string | null = null): Item {
   const repo = a.url.split('/repos/')[1].split('/security-advisories')[0]
   const open = OPEN_ADVISORY_STATES.includes(a.state)
   const author = a.author && { __typename: a.author.type, login: a.author.login }
@@ -450,7 +454,14 @@ export function advisoryItem(a: Advisory): Item {
     firstReviewAt: null,
     triagedAt: null,
     triagedBy: null,
+    linkedPr,
   }
+}
+
+export async function advisoryPr(a: Advisory): Promise<string | null> {
+  if (!a.private_fork) return null
+  const pulls: { html_url: string }[] = JSON.parse(await rest('GET', `/repos/${a.private_fork.full_name}/pulls?per_page=1`, undefined))
+  return pulls[0]?.html_url ?? null
 }
 
 export async function restList<T>(path: string): Promise<T[]> {
@@ -472,7 +483,8 @@ async function syncAdvisories(sources: string[], errors: string[]): Promise<numb
   for (const source of sources) {
     const path = `${source.includes('/') ? '/repos' : '/orgs'}/${source}/security-advisories?per_page=100`
     try {
-      const items = (await restList<Advisory>(path)).map(advisoryItem).filter((i) => isSyncedRepo(i.repo))
+      const advisories = (await restList<Advisory>(path)).filter((a) => isSyncedRepo(advisoryItem(a).repo))
+      const items = await Promise.all(advisories.map(async (a) => advisoryItem(a, await advisoryPr(a).catch(() => null))))
       replaceAdvisories(sourceRepos[source], items)
       count += items.length
     } catch (err) {

@@ -1,7 +1,7 @@
 import { mergeBlockers } from '../shared/merge.ts'
 import type { Check, ItemAction, ItemDetails, MergeMethod, PrDetails, RepoOptions, Review, ReviewEvent } from '../shared/types.ts'
 import { allItems, deleteItem, markRead, readAt, upsertItems } from './db.ts'
-import { COMMON_FIELDS, HttpError, ISSUE_FIELDS, PR_FIELDS, advisoryItem, ensureOrgMembers, graphql, isAdvisoryId, isSyncedRepo, rest, toItem, type RawNode } from './sync.ts'
+import { COMMON_FIELDS, HttpError, ISSUE_FIELDS, PR_FIELDS, advisoryItem, advisoryPr, ensureOrgMembers, graphql, isAdvisoryId, isSyncedRepo, rest, toItem, type RawNode } from './sync.ts'
 
 const MAX_COMMENT_LENGTH = 65536
 const MAX_REF_LENGTH = 200
@@ -98,7 +98,7 @@ async function fetchAdvisoryDetails(id: string): Promise<ItemDetails> {
     throw err
   })
   const raw = JSON.parse(advisory)
-  const item = advisoryItem(raw)
+  const item = advisoryItem(raw, await advisoryPr(raw).catch(() => known.linkedPr ?? null))
   upsertItems([item])
   const text: string = raw.description?.trim() || '_No description._'
   return {

@@ -32,7 +32,7 @@ import { Overview } from './Overview.tsx'
 import { Settings } from './Settings.tsx'
 import { ShortcutHints, ShortcutsDialog } from './Shortcuts.tsx'
 import { Team } from './Team.tsx'
-import { CommentIcon, DotFillIcon, DotIcon, IssueOpenedIcon, SidebarCollapseIcon, SidebarExpandIcon, SyncIcon, XIcon } from '@primer/octicons-react'
+import { CommentIcon, DotFillIcon, DotIcon, GitPullRequestIcon, IssueOpenedIcon, SidebarCollapseIcon, SidebarExpandIcon, SyncIcon, XIcon } from '@primer/octicons-react'
 import { AuthorBadge, CiIcon, ReviewIcon, StateIcon, Time, textColor } from './format.tsx'
 
 const ROW_HEIGHT = 36
@@ -111,9 +111,16 @@ const columns = col.columns([
     id: 'title',
     header: 'Title',
     cell: (c) => (
-      <a href={c.row.original.url} target="_blank" rel="noreferrer" title={c.row.original.title}>
-        {c.row.original.title}
-      </a>
+      <>
+        <a href={c.row.original.url} target="_blank" rel="noreferrer" title={c.row.original.title}>
+          {c.row.original.title}
+        </a>
+        {c.row.original.linkedPr && (
+          <a className="linked-pr" href={c.row.original.linkedPr} target="_blank" rel="noreferrer" title="Linked pull request" aria-label="Linked pull request">
+            <GitPullRequestIcon />
+          </a>
+        )}
+      </>
     ),
   }),
   col.accessor((i) => i.author ?? '', {

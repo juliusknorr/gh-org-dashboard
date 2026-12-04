@@ -113,6 +113,7 @@ tbody tr[aria-selected='true'] { background: color-mix(in srgb, var(--accent) 15
 th, td { padding: 0 0.5rem; display: flex; align-items: center; gap: 0.25rem; overflow: hidden; white-space: nowrap; }
 th { height: 36px; text-align: left; border-bottom: 1px solid var(--border); }
 td a, .col-assignees { overflow: hidden; text-overflow: ellipsis; }
+td a.linked-pr { flex: none; display: flex; color: var(--muted); }
 .col-comments, .col-created, .col-updated { color: var(--muted); font-variant-numeric: tabular-nums; }
 .empty { padding: 1rem; color: var(--muted); }
 

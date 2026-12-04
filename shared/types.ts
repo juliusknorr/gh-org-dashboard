@@ -137,6 +137,7 @@ export interface LaunchResponse {
 export type MergeMethod = 'MERGE' | 'SQUASH' | 'REBASE'
 
 export interface Comment {
+  id: string
   author: string | null
   createdAt: string
   bodyHTML: string
@@ -190,6 +191,52 @@ export type ItemAction =
   | { type: 'assignees'; add: string[]; remove: string[] }
   | { type: 'reviewers'; add: string[]; remove: string[] }
   | { type: 'review'; event: ReviewEvent; expectedHeadOid: string; comment?: string }
+  | { type: 'react'; subjectId: string; content: Reaction }
+
+export const REACTIONS = ['THUMBS_UP', 'HOORAY', 'HEART', 'ROCKET', 'EYES'] as const
+export type Reaction = (typeof REACTIONS)[number]
+
+export const BRIEF_ACTIONS = ['ack', 'react', 'reply', 'review', 'fix', 'follow-up', 'mute'] as const
+export type BriefAction = (typeof BRIEF_ACTIONS)[number]
+
+export interface NotificationBrief {
+  updatedAt: string
+  summary: string
+  whatChanged: string
+  action: BriefAction
+  why: string
+  reaction: Reaction | null
+  comment: { id: string; author: string | null; url: string } | null
+  draft: string | null
+}
+
+export interface Notification {
+  id: string
+  reason: string
+  unread: boolean
+  updatedAt: string
+  lastReadAt: string | null
+  doneAt: string | null
+  repo: string
+  subjectType: string
+  title: string
+  url: string
+  number: number | null
+  item: Item | null
+  itemFetchedAt: string | null
+  brief: NotificationBrief | null
+  briefStatus?: 'running' | 'failed' | null
+  briefError?: string | null
+}
+
+export const NOTIFICATION_ACTIONS = ['done', 'read', 'mute'] as const
+export type NotificationAction = (typeof NOTIFICATION_ACTIONS)[number]
+
+export interface NotificationsResponse {
+  notifications: Notification[]
+  viewer: string | null
+  sync: SyncStatus
+}
 
 export interface RepoOptions {
   labels: { name: string; color: string; description: string | null }[]

@@ -3,9 +3,11 @@ import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AGENTS, TERMINALS, type AiReviewRequest, type ItemsResponse, type LaunchRequest, type SavedView, type Settings } from '../shared/types.ts'
+import { AGENTS, NOTIFICATION_ACTIONS, TERMINALS, type AiReviewRequest, type NotificationAction, type NotificationsResponse, type ItemsResponse, type LaunchRequest, type SavedView, type Settings } from '../shared/types.ts'
 import { allItems, dataDir, getMeta, markRead, setMeta } from './db.ts'
-import { fetchDetails, fetchRepoOptions, parseAction, renderMarkdown, runAction } from './items.ts'
+import { fetchDetails, fetchRepoOptions, findItem, parseAction, renderMarkdown, runAction } from './items.ts'
+import { MAX_BATCH, briefFor, queueBriefs, withBriefStatus } from './brief.ts'
+import { inboxNotifications, notificationActions, notificationSyncStatus, syncNotifications } from './notifications.ts'
 import { checkoutOptions, getSettings, launch, setSettings } from './launch.ts'
 import { getReview, listReviews, pruneReview, startReview } from './review.ts'
 import { activity } from './activity.ts'
@@ -18,6 +20,7 @@ const folders = [
   ...(dataPath === configDir ? [] : [{ name: 'Data', path: dataPath, files: 'dashboard.db, launch scripts' }]),
 ]
 const SYNC_INTERVAL_MS = 5 * 60 * 1000
+const NOTIFICATION_POLL_MS = 60 * 1000
 const distDir = fileURLToPath(new URL('../web/dist/', import.meta.url))
 
 const contentTypes: Record<string, string> = {
@@ -77,6 +80,23 @@ function parseSettings(body: unknown): Settings {
 const isShortText = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max
 
 const MAX_READ_IDS = 5000
+
+const MAX_NOTIFICATION_IDS = 500
+const NOTIFICATION_ID = /^\d{1,20}$/
+
+function parseNotificationIds(ids: unknown, max = MAX_NOTIFICATION_IDS): string[] {
+  if (!Array.isArray(ids) || ids.length > max || !ids.every((id) => typeof id === 'string' && NOTIFICATION_ID.test(id))) {
+    throw new HttpError(400, `ids must be an array of at most ${max} notification ids`)
+  }
+  return ids
+}
+
+function parseInboxFilters(body: unknown): { name: string; q: string }[] {
+  if (!Array.isArray(body) || body.length > MAX_VIEWS || !body.every((f) => isShortText(f?.name, 100) && f.name.trim() && isShortText(f?.q, 1000))) {
+    throw new HttpError(400, `Expects at most ${MAX_VIEWS} filters with a name and a query`)
+  }
+  return body.map(({ name, q }) => ({ name: name.trim(), q }))
+}
 
 function parseRead(body: unknown): { ids: string[]; read: boolean } {
   const { ids, read } = (body ?? {}) as Record<string, unknown>
@@ -153,6 +173,7 @@ async function serveStatic(pathname: string, res: ServerResponse): Promise<void>
 
 createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url ?? '/', 'http://localhost')
+  const notificationRoute = pathname.match(/^\/api\/notifications\/(\d{1,20})\/brief$/)
   const itemRoute = pathname.match(/^\/api\/items\/([\w=-]{1,100})(\/actions|\/review)?$/)
   const optionsRoute = pathname.match(/^\/api\/repos\/([^/]+)\/options$/)
   const optionsRepo = optionsRoute && decodeURIComponent(optionsRoute[1])
@@ -168,7 +189,7 @@ createServer(async (req, res) => {
     if (itemRoute && !itemRoute[2] && req.method === 'GET') return sendJson(res, await fetchDetails(itemRoute[1]))
     if (itemRoute?.[2] === '/review' && req.method === 'GET') return sendJson(res, getReview(itemRoute[1]))
     if (itemRoute?.[2] === '/review' && req.method === 'POST') {
-      const item = allItems().find((i) => i.id === itemRoute[1])
+      const item = findItem(itemRoute[1])
       if (!item) throw new HttpError(404, 'Unknown item')
       return sendJson(res, await startReview(item, parseReviewRequest(await readJson(req))))
     }
@@ -184,6 +205,30 @@ createServer(async (req, res) => {
         throw new HttpError(400, 'Expects a preset, up to 100 comma separated logins and a from date')
       }
       return sendJson(res, await activity(logins, `${from}T00:00:00Z`, repos))
+    }
+    if (pathname === '/api/notifications' && req.method === 'GET') {
+      const body: NotificationsResponse = { notifications: inboxNotifications().map(withBriefStatus), viewer: await viewerLogin(), sync: notificationSyncStatus() }
+      return sendJson(res, body)
+    }
+    if (pathname === '/api/notifications/sync' && req.method === 'POST') return sendJson(res, syncNotifications())
+    if (pathname === '/api/notifications/actions' && req.method === 'POST') {
+      const { ids, action } = await readJson<{ ids?: unknown; action?: unknown }>(req)
+      if (!NOTIFICATION_ACTIONS.includes(action as NotificationAction)) throw new HttpError(400, `action must be one of ${NOTIFICATION_ACTIONS.join(', ')}`)
+      return sendJson(res, await notificationActions(parseNotificationIds(ids), action as NotificationAction))
+    }
+    if (pathname === '/api/notifications/briefs' && req.method === 'POST') {
+      const { ids } = await readJson<{ ids?: unknown }>(req)
+      return sendJson(res, { queued: queueBriefs(parseNotificationIds(ids, MAX_BATCH)) })
+    }
+    if (notificationRoute && req.method === 'POST') {
+      const { fresh } = await readJson<{ fresh?: unknown }>(req)
+      return sendJson(res, withBriefStatus(await briefFor(notificationRoute[1], fresh === true)))
+    }
+    if (pathname === '/api/inbox-filters' && req.method === 'GET') return sendJson(res, JSON.parse(getMeta('inboxFilters') ?? '[]'))
+    if (pathname === '/api/inbox-filters' && req.method === 'POST') {
+      const filters = parseInboxFilters(await readJson(req))
+      setMeta('inboxFilters', JSON.stringify(filters))
+      return sendJson(res, filters)
     }
     if (pathname === '/api/presets' && req.method === 'GET') return sendJson(res, getPresets())
     if (pathname === '/api/presets' && req.method === 'POST') return sendJson(res, await savePresets(await readJson(req)))
@@ -221,12 +266,12 @@ createServer(async (req, res) => {
       return sendJson(res, folder)
     }
     if (pathname === '/api/checkouts' && req.method === 'GET') {
-      const item = allItems().find((i) => i.id === searchParams.get('id'))
+      const item = findItem(searchParams.get('id') ?? '')
       return item ? sendJson(res, await checkoutOptions(item)) : sendJson(res, { error: 'Unknown item' }, 404)
     }
     if (pathname === '/api/launch' && req.method === 'POST') {
       const body = await readJson<LaunchRequest>(req)
-      const item = allItems().find((i) => i.id === body.id)
+      const item = typeof body.id === 'string' ? findItem(body.id) : null
       if (!item || typeof body.prompt !== 'string' || !body.prompt.trim()) return sendJson(res, { error: 'Unknown item or empty prompt' }, 400)
       try {
         const dir = typeof body.dir === 'string' ? body.dir : undefined
@@ -247,3 +292,6 @@ createServer(async (req, res) => {
 
 startSync()
 setInterval(startSync, SYNC_INTERVAL_MS)
+// GitHub asks clients to poll notifications at most once a minute (X-Poll-Interval), unchanged polls return 304 and cost nothing.
+syncNotifications()
+setInterval(syncNotifications, NOTIFICATION_POLL_MS)

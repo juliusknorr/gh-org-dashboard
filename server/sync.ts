@@ -464,11 +464,14 @@ export async function advisoryPr(a: Advisory): Promise<string | null> {
   return pulls[0]?.html_url ?? null
 }
 
+export const githubGet = (url: string, headers: Record<string, string> = {}) =>
+  fetch(url, { headers: { authorization: `bearer ${token}`, accept: 'application/vnd.github+json', ...headers } })
+
 export async function restList<T>(path: string): Promise<T[]> {
   const all: T[] = []
   let url: string | null = `https://api.github.com${path}`
   while (url) {
-    const res: Response = await fetch(url, { headers: { authorization: `bearer ${token}`, accept: 'application/vnd.github+json' } })
+    const res: Response = await githubGet(url)
     if (!res.ok) throw new HttpError(res.status, `GitHub HTTP ${res.status} on ${path}: ${(await res.text()).slice(0, 200)}`)
     all.push(...((await res.json()) as T[]))
     url = res.headers.get('link')?.match(/<([^>]+)>;\s*rel="next"/)?.[1] ?? null

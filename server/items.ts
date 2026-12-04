@@ -1,6 +1,6 @@
 import { mergeBlockers } from '../shared/merge.ts'
-import type { Check, ItemAction, ItemDetails, MergeMethod, PrDetails, RepoOptions, Review, ReviewEvent } from '../shared/types.ts'
-import { allItems, deleteItem, markRead, readAt, upsertItems } from './db.ts'
+import { REACTIONS, type Check, type Item, type ItemAction, type Reaction, type ItemDetails, type MergeMethod, type PrDetails, type RepoOptions, type Review, type ReviewEvent } from '../shared/types.ts'
+import { allItems, deleteItem, markRead, notificationsForItem, putNotifications, readAt, upsertItems } from './db.ts'
 import { COMMON_FIELDS, HttpError, ISSUE_FIELDS, PR_FIELDS, advisoryItem, advisoryPr, ensureOrgMembers, graphql, isAdvisoryId, isSyncedRepo, rest, toItem, type RawNode } from './sync.ts'
 
 const MAX_COMMENT_LENGTH = 65536
@@ -18,7 +18,7 @@ export const REPO_NAME = /^[\w.-]{1,39}\/[\w.-]{1,100}$/
 const DETAIL_FIELDS = `
   bodyHTML viewerCanClose
   repository { nameWithOwner }
-  recentComments: comments(last: 50) { nodes { author { login } createdAt bodyHTML url } }`
+  recentComments: comments(last: 50) { nodes { id author { login } createdAt bodyHTML url } }`
 
 const PR_DETAIL_FIELDS = `
   headRefOid headRefName baseRefName mergeable additions deletions changedFiles viewerCanMergeAsAdmin
@@ -43,7 +43,7 @@ type DetailNode = RawNode & {
   bodyHTML: string
   viewerCanClose: boolean
   repository: { nameWithOwner: string }
-  recentComments: { nodes: { author: { login: string } | null; createdAt: string; bodyHTML: string; url: string }[] }
+  recentComments: { nodes: { id: string; author: { login: string } | null; createdAt: string; bodyHTML: string; url: string }[] }
 }
 
 type PrNode = DetailNode & {
@@ -121,21 +121,29 @@ export async function fetchDetails(id: string): Promise<ItemDetails> {
       throw err
     },
   )
-  if (!node?.repository || !isSyncedRepo(node.repository.nameWithOwner)) {
+  const synced = !!node?.repository && isSyncedRepo(node.repository.nameWithOwner)
+  const notified = notificationsForItem(id)
+  if (!node?.repository || (!synced && !notified.length)) {
     deleteItem(id)
     throw new HttpError(404, 'Item not found, removed it from the dashboard')
   }
   const item = toItem(node.repository.nameWithOwner, node)
-  upsertItems([item])
+  if (synced) upsertItems([item])
+  updateNotificationItems(notified, item)
   return {
     item: { ...item, readAt: readAt(id) },
     bodyHTML: node.bodyHTML,
-    comments: node.recentComments.nodes.map((c) => ({ author: c.author?.login ?? null, createdAt: c.createdAt, bodyHTML: c.bodyHTML, url: c.url })),
+    comments: node.recentComments.nodes.map((c) => ({ id: c.id, author: c.author?.login ?? null, createdAt: c.createdAt, bodyHTML: c.bodyHTML, url: c.url })),
     totalComments: node.comments.totalCount,
     viewerCanClose: node.viewerCanClose,
     pr: item.type === 'pr' ? toPrDetails(node as PrNode) : null,
   }
 }
+
+const updateNotificationItems = (notified: ReturnType<typeof notificationsForItem>, item: Item) =>
+  notified.length && putNotifications(notified.map((n) => ({ ...n, item, itemFetchedAt: new Date().toISOString() })))
+
+export const findItem = (id: string): Item | null => allItems().find((i) => i.id === id) ?? notificationsForItem(id)[0]?.item ?? null
 
 export function parseIssueRef(ref: string, currentRepo: string): { owner: string; name: string; number: number } | null {
   const [currentOwner, currentName] = currentRepo.split('/')
@@ -177,6 +185,10 @@ export function parseAction(body: unknown): ItemAction {
       if (typeof a.expectedHeadOid !== 'string' || !/^[0-9a-f]{40}$/.test(a.expectedHeadOid)) throw new HttpError(400, 'expectedHeadOid must be a commit SHA')
       if (a.event === 'REQUEST_CHANGES' && !comment?.trim()) throw new HttpError(400, 'Requesting changes needs a comment')
       return { type: 'review', event: a.event as ReviewEvent, expectedHeadOid: a.expectedHeadOid, comment }
+    case 'react':
+      if (typeof a.subjectId !== 'string' || !/^[\w=-]{1,100}$/.test(a.subjectId)) throw new HttpError(400, 'subjectId must be a comment id')
+      if (!REACTIONS.includes(a.content as Reaction)) throw new HttpError(400, `content must be one of ${REACTIONS.join(', ')}`)
+      return { type: 'react', subjectId: a.subjectId, content: a.content as Reaction }
     case 'labels':
     case 'assignees':
     case 'reviewers': {
@@ -386,6 +398,13 @@ export async function runAction(id: string, action: ItemAction): Promise<ItemDet
       if (remove.length) await mutate(`mutation($id: ID!, $ids: [ID!]!) { removeAssigneesFromAssignable(input: { assignableId: $id, assigneeIds: $ids }) { clientMutationId } }`, { id, ids: remove })
       break
     }
+    case 'react':
+      if (!details.comments.some((c) => c.id === action.subjectId)) throw new HttpError(400, 'Can only react to a comment on this item')
+      await mutate(`mutation($id: ID!, $content: ReactionContent!) { addReaction(input: { subjectId: $id, content: $content }) { clientMutationId } }`, {
+        id: action.subjectId,
+        content: action.content,
+      })
+      break
     case 'reviewers': {
       if (!pr) throw new HttpError(400, 'Only pull requests have reviewers')
       const isTeam = (r: string) => r.startsWith('team:')

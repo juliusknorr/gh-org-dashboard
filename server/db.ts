@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import type { AiReview, Item } from '../shared/types.ts'
+import type { AiReview, Item, Notification } from '../shared/types.ts'
 
 export const dataDir = process.env.DATA_DIR ? pathToFileURL(`${process.env.DATA_DIR}/`) : new URL('../data/', import.meta.url)
 mkdirSync(dataDir, { recursive: true })
@@ -14,6 +14,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS reads (id TEXT PRIMARY KEY, read_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS ai_reviews (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, updated_at TEXT NOT NULL, item_id TEXT, json TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS notifications_item_id ON notifications (item_id);
 `)
 
 const SCHEMA_VERSION = '5'
@@ -39,6 +41,12 @@ const getReviewStmt = db.prepare('SELECT json FROM ai_reviews WHERE id = ?')
 const allReviewsStmt = db.prepare('SELECT ai_reviews.id, ai_reviews.json, items.json AS item FROM ai_reviews LEFT JOIN items USING (id)')
 const deleteReviewStmt = db.prepare('DELETE FROM ai_reviews WHERE id = ?')
 const setReviewStmt = db.prepare('INSERT INTO ai_reviews (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json')
+const getNotificationStmt = db.prepare('SELECT json FROM notifications WHERE id = ?')
+const notificationsStmt = db.prepare('SELECT json FROM notifications ORDER BY updated_at DESC')
+const notificationsByItemStmt = db.prepare('SELECT json FROM notifications WHERE item_id = ?')
+const putNotificationStmt = db.prepare(
+  'INSERT INTO notifications (id, updated_at, item_id, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, item_id = excluded.item_id, json = excluded.json',
+)
 const getMetaStmt = db.prepare('SELECT value FROM meta WHERE key = ?')
 const setMetaStmt = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
 
@@ -103,6 +111,29 @@ export function allAiReviews(): { id: string; review: AiReview; item: Item | nul
 
 export function deleteAiReview(id: string): void {
   deleteReviewStmt.run(id)
+}
+
+function transaction(fn: () => void): void {
+  db.exec('BEGIN')
+  try {
+    fn()
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
+const parseNotification = (row: Record<string, unknown> | undefined): Notification | null => (row ? JSON.parse(row.json as string) : null)
+
+export const getNotification = (id: string) => parseNotification(getNotificationStmt.get(id))
+export const allNotifications = (): Notification[] => notificationsStmt.all().map((row) => parseNotification(row)!)
+export const notificationsForItem = (itemId: string): Notification[] => notificationsByItemStmt.all(itemId).map((row) => parseNotification(row)!)
+
+export function putNotifications(notifications: Notification[]): void {
+  transaction(() => {
+    for (const n of notifications) putNotificationStmt.run(n.id, n.updatedAt, n.item?.id ?? null, JSON.stringify(n))
+  })
 }
 
 export function getMeta(key: string): string | null {

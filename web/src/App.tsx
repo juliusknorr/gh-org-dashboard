@@ -28,6 +28,7 @@ import { LaunchDialog } from './LaunchDialog.tsx'
 import { AI_STATUS_LABELS, AiReviews, startAiReview, useAiReviews } from './AiReviews.tsx'
 import { AiReviewIcon, CodingAgentIcon } from './icons.tsx'
 import { Details } from './Details.tsx'
+import { Inbox } from './Inbox.tsx'
 import { Overview } from './Overview.tsx'
 import { Settings } from './Settings.tsx'
 import { ShortcutHints, ShortcutsDialog } from './Shortcuts.tsx'
@@ -658,6 +659,7 @@ function Items({ data, error, sync, replaceItem, setRead, preset, setPreset }: D
 
 const PAGES = [
   ['/', 'Items'],
+  ['/inbox', 'Inbox'],
   ['/overview', 'Overview'],
   ['/team', 'Team'],
   ['/reviews', 'AI reviews'],
@@ -757,6 +759,14 @@ export function App() {
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
   }, [reviewItem])
+  if (page === '/inbox') {
+    const header = (children: ReactNode) => (
+      <Header data={data.data} sync={data.sync} preset={data.preset} setPreset={data.setPreset}>
+        {children}
+      </Header>
+    )
+    return <Inbox search={search} header={header} />
+  }
   if (!['/overview', '/team', '/reviews', '/settings'].includes(page)) return <Items {...data} />
   return (
     <div className={reviewItem ? 'layout page with-details' : 'layout page'}>

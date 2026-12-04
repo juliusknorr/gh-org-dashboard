@@ -18,6 +18,8 @@ and hand pull requests to a coding agent when you want a second pair of eyes.
 - **Details sidebar.** Description, comments, checks and reviews for the selected item. Comment, edit
   labels, assignees and reviewers, close issues as completed, not planned or duplicate, approve, request
   changes and merge, all from the keyboard (`?` lists the shortcuts).
+- **Notifications inbox.** Your GitHub notifications from every repository, with GitHub's filters and saved
+  searches, a one-by-one triage mode, AI summaries, suggested actions and drafted replies.
 - **Overview and Team.** Weekly activity, time to first review, time to triage, stale and waiting items
   per repository for the selected preset, plus per-person workload for the team.
 - **Coding agent sessions.** Start an interactive Claude Code (or custom) session for a PR, issue or
@@ -105,6 +107,27 @@ button to start one.
 Claude Code resumes its session between turns and only gets read-only tools (`--permission-mode dontAsk`),
 since it reads untrusted PR content without supervision. A custom agent uses the background review command
 from Settings, gets earlier turns in its prompt, and must be made read-only by that command.
+
+## Notifications inbox
+
+The Inbox page lists your unread GitHub notifications, polled every minute (unchanged polls return 304 and
+cost no rate limit). The sidebar mirrors GitHub's filters, and the search takes `reason:`, `repo:` (with
+`owner/*`), `org:`, `author:` (`app/renovate`, `bot`), `label:`, `type:`, `action:` and `is:` (`unread`,
+`open`, `merged`, `closed`, `draft`, `bot`, `summarized`), each negatable with `-`. Save a search as a filter
+to get GitHub's custom inbox filters back.
+
+`Enter` starts triage: one notification at a time with the details sidebar next to it.
+
+- An AI summary says what the thread is, what changed since you last read it, and suggests an action
+  (nothing to do, react, reply, review, fix, follow up, mute). Replies come with an editable draft.
+- `e` marks it done on GitHub and moves on, `m` unsubscribes and marks it done, `j`/`k` move, `1`-`5` react to
+  the suggested comment, `d` edits the draft (`⌘Enter` posts it), `g` regenerates the summary.
+- The summary of the open notification is made on open, the next three in the background. "Summarize" does it
+  for up to 50 notifications in the list, and "Done … with nothing to do" clears the ones marked as such.
+
+Summaries run `claude -p` with no tools, Haiku for the summary and Sonnet for drafts, and are cached until the
+thread changes. Nothing is posted without you pressing a button or key.
+GitHub's API can't tell done from read, so threads marked done on github.com still show up here as read.
 
 ## Desktop app
 
